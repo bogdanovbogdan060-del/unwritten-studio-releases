@@ -1,0 +1,6 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Gold crown above a gold U on black -->
+    <path android:fillColor="#D4AF37" android:pathData="M36,40 L33,26 L44,34 L54,22 L64,34 L75,26 L72,40 Z" />
+    <path android:strokeColor="#D4AF37" android:strokeWidth="7" android:fillColor="#00000000" android:strokeLineCap="round"
+        android:pathData="M40,46 L40,62 Q40,78 54,78 Q68,78 68,62 L68,46" />
+</vector>

@@ -1,0 +1,189 @@
+name: build
+# Public build mirror. Only pushes to main and manual runs by the owner start it: there is no pull_request or
+# pull_request_target trigger, so code from a pull request or fork can never run with the signing secrets.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.repository == 'bogdanovbogdan060-del/unwritten-studio-releases'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Build number (above the original repository's 0.3.x builds)
+        run: echo "UNWRITTEN_BUILD_NUMBER=$((GITHUB_RUN_NUMBER + 200))" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install NDK and CMake
+        run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
+      - name: Engine unit tests (JVM)
+        run: ./gradlew :core:test --no-daemon
+      - name: Translation completeness (BG/EN/ES/DE)
+        run: python3 tools/i18n/check_translations.py
+      - name: Native LLM bridge smoke test (host build of llama.cpp + JNI)
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          pip install numpy
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama.cpp
+          GGUF_PY=/tmp/llama.cpp/gguf-py tools/jni_smoke_test/run.sh
+      - name: Kokoro TTS check (real model, sherpa-onnx 2.0.3)
+        run: |
+          pip install numpy sherpa-onnx==2.0.3
+          curl -fsSL -o /tmp/kokoro.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2
+          mkdir -p /tmp/kokoro && tar xjf /tmp/kokoro.tar.bz2 -C /tmp/kokoro
+          curl -fsSL -o /tmp/generate_voices_bin.py https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.3/scripts/kokoro/v1.0/generate_voices_bin.py
+          python3 tools/kokoro_check/check_kokoro.py /tmp/kokoro/kokoro-multi-lang-v1_0 /tmp/generate_voices_bin.py kokoro-check
+      - uses: actions/upload-artifact@v4
+        with: { name: kokoro-voice-preview, path: kokoro-check/*.wav }
+      - name: Fetch sherpa-onnx runtime (Kokoro engine for the APK)
+        run: SHERPA_VERSION=2.0.3 scripts/fetch_sherpa_onnx.sh
+      - name: Signing key (stable across builds)
+        env:
+          KS_B64: ${{ secrets.UNWRITTEN_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/unwritten.jks"
+            echo "UNWRITTEN_KEYSTORE=$RUNNER_TEMP/unwritten.jks" >> "$GITHUB_ENV"
+            echo "Signing with the stable key from repository secrets."
+          else
+            echo "::warning::UNWRITTEN_KEYSTORE_B64 secret is not set. This APK is signed with a temporary key and cannot be installed as an update over another build. See docs/SIGNING.md."
+          fi
+      - name: Build APK
+        env:
+          UNWRITTEN_KEYSTORE_PASSWORD: ${{ secrets.UNWRITTEN_KEYSTORE_PASSWORD }}
+          # The keystore made by generate-signing-key uses the alias "unwritten" and one password for store and key,
+          # so these two secrets are optional here.
+          UNWRITTEN_KEY_ALIAS: ${{ secrets.UNWRITTEN_KEY_ALIAS || 'unwritten' }}
+          UNWRITTEN_KEY_PASSWORD: ${{ secrets.UNWRITTEN_KEY_PASSWORD || secrets.UNWRITTEN_KEYSTORE_PASSWORD }}
+        run: ./gradlew :app:assembleRelease -Punwritten.sherpa=true --no-daemon
+      - name: APK signature
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK" | tee apk-signature.txt
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$APK" | grep -E "^package:" | tee -a apk-signature.txt
+          # Only an APK signed with the permanent key can update the installed app: refuse to publish anything else.
+          # (Public certificate fingerprint, not a secret; see docs/SIGNING.md.)
+          EXPECTED=2f27c0abf5f3413b09af86f578de92d40c4e0719e45aaf152bade8584371768a
+          grep -q "Signer #1 certificate SHA-256 digest: $EXPECTED" apk-signature.txt || {
+            echo "::error::Release APK is NOT signed with the permanent key ($EXPECTED). Not publishing it."; exit 1; }
+          [ "$(ls app/build/outputs/apk/release/*.apk | wc -l)" = 1 ] || { echo "::error::expected exactly one release APK"; exit 1; }
+      - name: Verify Kokoro engine is inside the release APK
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          unzip -l "$APK" | grep "lib/" | tee apk-contents.txt
+          for lib in libsherpa-onnx-jni.so libunwritten_llm.so; do grep -q "lib/arm64-v8a/$lib" apk-contents.txt || { echo "missing $lib"; exit 1; }; done
+          mkdir -p /tmp/dex && unzip -o -q "$APK" 'classes*.dex' -d /tmp/dex
+          for d in /tmp/dex/classes*.dex; do "$ANDROID_HOME/build-tools/35.0.0/dexdump" "$d"; done > /tmp/dex/dump.txt
+          # The provider must survive R8 under its exact name, with its no-argument constructor (loaded by name at startup).
+          grep -A3 "Class descriptor  : 'Lstudio/unwritten/app/tts/SherpaTtsProvider;'" /tmp/dex/dump.txt | tee -a apk-contents.txt
+          awk "f&&/Class descriptor/&&!/SherpaTtsProvider/{exit} /Class descriptor  : 'Lstudio\/unwritten\/app\/tts\/SherpaTtsProvider;'/{f=1} f&&/name          : '<init>'/{print; exit}" /tmp/dex/dump.txt | grep -q "<init>" || { echo "SherpaTtsProvider or its constructor was removed by R8"; exit 1; }
+          grep -q "Class descriptor  : 'Lcom/k2fsa/sherpa/onnx/OfflineTts;'" /tmp/dex/dump.txt || { echo "sherpa-onnx Kotlin API missing"; exit 1; }
+          echo "Kokoro adapter, sherpa-onnx API and native libraries present in the release APK." | tee -a apk-contents.txt
+      # Consolidated releases: branch pushes and pull requests run every check but publish no APK. On main the
+      # signed APK is handed to the release job, which publishes it only after the device and UI tests pass.
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: release-candidate
+          retention-days: 1
+          path: |
+            app/build/outputs/apk/release/*.apk
+            apk-signature.txt
+            apk-contents.txt
+      - name: Two-channel production run (real render; fixture language model)
+        run: |
+          sudo apt-get install -y ffmpeg espeak-ng
+          ./gradlew :devharness:installDist --no-daemon
+          devharness/build/install/devharness/bin/devharness channels --out channels-run \
+            --fixture devharness/fixtures/enron_fixture.json --notes devharness/fixtures/enron_notes.txt --res 640x360 --fps 24
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: two-channel-run
+          path: |
+            channels-run/channels_report.md
+            channels-run/frames/
+            channels-run/excerpts/
+
+  device-tests:
+    if: github.repository == 'bogdanovbogdan060-del/unwritten-studio-releases'
+    # Instrumented tests on an Android emulator: Compose UI, channels, image import, migration,
+    # Android TTS detection/synthesis and Kokoro (54 speakers) with the real model.
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Free disk space (the emulator needs ~8 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules /usr/share/swift
+          df -h /
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Build number (above the original repository's 0.3.x builds)
+        run: echo "UNWRITTEN_BUILD_NUMBER=$((GITHUB_RUN_NUMBER + 200))" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install NDK and CMake
+        run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
+      - name: Fetch sherpa-onnx runtime (arm64 + x86_64)
+        run: SHERPA_VERSION=2.0.3 SHERPA_ABIS="arm64-v8a x86_64" scripts/fetch_sherpa_onnx.sh
+      - name: Build app and test APKs (x86_64)
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -Punwritten.sherpa=true -Punwritten.abis=x86_64 --no-daemon
+      - name: Kokoro model
+        run: |
+          curl -fsSL -o /tmp/kokoro.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2
+          mkdir -p /tmp/kokoro && tar xjf /tmp/kokoro.tar.bz2 -C /tmp/kokoro && rm /tmp/kokoro.tar.bz2
+          rm -rf /tmp/kokoro/kokoro-multi-lang-v1_0/espeak-ng-data /tmp/kokoro/kokoro-multi-lang-v1_0/dict
+          df -h /
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Run instrumented tests on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          ram-size: 4096M
+          disk-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim
+          script: tools/emulator/run_device_tests.sh /tmp/kokoro/kokoro-multi-lang-v1_0 device-test-report
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: device-test-report, path: device-test-report/ }
+
+  release:
+    # The one published APK: built on main, signed with the permanent key (verified in the build job) and
+    # released only when the emulator device and UI tests have passed.
+    if: github.repository == 'bogdanovbogdan060-del/unwritten-studio-releases' && github.ref == 'refs/heads/main'
+    needs: [build, device-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: release-candidate, path: release }
+      - name: Re-check the signing certificate of the APK being published
+        run: |
+          cat release/apk-signature.txt
+          grep -q "Signer #1 certificate SHA-256 digest: 2f27c0abf5f3413b09af86f578de92d40c4e0719e45aaf152bade8584371768a" release/apk-signature.txt
+          [ "$(ls release/app/build/outputs/apk/release/*.apk | wc -l)" = 1 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unwritten-studio-apk
+          path: |
+            release/app/build/outputs/apk/release/*.apk
+            release/apk-signature.txt
+            release/apk-contents.txt

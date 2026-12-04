@@ -1,0 +1,384 @@
+package studio.unwritten.app
+
+import android.content.Intent
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import studio.unwritten.app.ui.AppLanguage
+import studio.unwritten.app.ui.MainActivity
+import studio.unwritten.app.ui.theme.ThemeMode
+import studio.unwritten.core.character.CharacterKind
+import studio.unwritten.core.character.ModelOrigin
+import studio.unwritten.core.model.Language
+import java.io.File
+
+/**
+ * Drives the real installed app through Android's accessibility layer (UiAutomator), like a user: the app runs
+ * with its normal dispatchers and lifecycle. Covers: no PIN, wizard, duplicate, voice list scrolling, interface
+ * languages and theme, Character Studio, 3D viewer.
+ */
+@RunWith(AndroidJUnit4::class)
+class AppUiTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val device = UiDevice.getInstance(inst)
+    private val app get() = ApplicationProvider.getApplicationContext<UnwrittenApp>()
+    private val graph get() = app.graph
+    private val pkg = inst.targetContext.packageName
+    private val T = 20_000L
+
+    private fun log(s: String) = android.util.Log.i("UI-TEST", s)
+    private fun step(n: String) = log("step: $n")
+    private fun need(sel: BySelector, timeout: Long = T): UiObject2 = device.wait(Until.findObject(sel), timeout) ?: run { dump(); throw AssertionError("not found: $sel") }
+    /** Scrollable containers on screen, largest first (the page before small rows of chips). */
+    private fun scrollables(): List<android.view.accessibility.AccessibilityNodeInfo> {
+        val out = ArrayList<android.view.accessibility.AccessibilityNodeInfo>()
+        fun walk(n: android.view.accessibility.AccessibilityNodeInfo?) { n ?: return; if (n.isScrollable) out += n; for (i in 0 until n.childCount) walk(n.getChild(i)) }
+        val roots = runCatching { inst.uiAutomation.windows.mapNotNull { it.root } }.getOrDefault(emptyList()).ifEmpty { listOfNotNull(inst.uiAutomation.rootInActiveWindow) }
+        roots.forEach { walk(it) }
+        return out.sortedByDescending { val r = android.graphics.Rect(); it.getBoundsInScreen(r); r.height() }
+    }
+
+    /**
+     * Brings [sel] on screen using the accessibility scroll actions (what TalkBack uses), forwards then backwards;
+     * finger swipes are the fallback. Forms are longer than small screens.
+     */
+    private fun reveal(sel: BySelector, swipes: Int = 20): UiObject2 {
+        device.wait(Until.findObject(sel), 800)?.let { return it }
+        val w = device.displayWidth; val h = device.displayHeight
+        // slow finger swipes (no fling), down then back up
+        repeat(swipes) {
+            device.wait(Until.findObject(sel), 600)?.let { return it }
+            device.swipe(w / 2, (h * 0.66).toInt(), w / 2, (h * 0.46).toInt(), 100)
+        }
+        repeat(swipes * 2) {
+            device.wait(Until.findObject(sel), 600)?.let { return it }
+            device.swipe(w / 2, (h * 0.40).toInt(), w / 2, (h * 0.60).toInt(), 100)
+        }
+        // accessibility scroll actions as a last resort
+        val fwd = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD.id
+        for (node in scrollables()) repeat(swipes) { device.findObject(sel)?.let { return it }; if (!node.performAction(fwd)) return@repeat; device.waitForIdle(1500) }
+        return need(sel, 2000)
+    }
+    /** Case-insensitive (also for Cyrillic) exact text, and "contains" for nodes whose texts are merged. */
+    private fun exact(t: String) = By.text(java.util.regex.Pattern.compile("(?iu)" + java.util.regex.Pattern.quote(t)))
+    private fun contains(t: String) = By.text(java.util.regex.Pattern.compile("(?ius).*" + java.util.regex.Pattern.quote(t) + ".*"))
+    /** Scrolls to [sel], retrying until content that loads later (e.g. the voice catalog) appears. */
+    private fun revealWait(sel: BySelector, timeout: Long = 30_000): UiObject2 {
+        val end = System.currentTimeMillis() + timeout
+        while (System.currentTimeMillis() < end) { runCatching { return reveal(sel) }; Thread.sleep(500) }
+        return reveal(sel)
+    }
+    // Compose exposes a control's label as a child text node; tapping the text taps the control.
+    /** Taps once the screen has settled (a tap during a scroll animation only stops the scroll). */
+    private fun settledClick(o: UiObject2) { device.waitForIdle(2000); Thread.sleep(400); o.click() }
+    private fun tap(text: String) = retry { settledClick(reveal(exact(text))) }
+    private fun tapC(text: String) = retry { settledClick(reveal(contains(text))) }
+    /** The screen may recompose between finding a node and tapping it; then the node is found again. */
+    private fun retry(block: () -> Unit) {
+        repeat(3) { try { block(); return } catch (e: androidx.test.uiautomator.StaleObjectException) { Thread.sleep(500) } }
+        block()
+    }
+    /** Bottom navigation item: its label is the last matching text on screen (titles come first). */
+    private fun nav(label: String) { need(exact(label)); device.findObjects(exact(label)).maxByOrNull { it.visibleBounds.top }!!.click() }
+    private fun dump() = runCatching {
+        val out = java.io.ByteArrayOutputStream(); device.dumpWindowHierarchy(out)
+        Regex("""text="([^"]+)"[^>]*?clickable="(\w+)"[^>]*?bounds="([^"]+)"""").findAll(out.toString()).map { "${it.groupValues[1]}|${it.groupValues[2]}|${it.groupValues[3]}" }
+            .joinToString(" ; ").chunked(3000).forEach { android.util.Log.e("UI-TEST", "hierarchy: $it") }
+    }.onFailure { android.util.Log.e("UI-TEST", "hierarchy dump failed: $it") }
+    private fun logged(name: String, body: () -> Unit) = try { body() } catch (t: Throwable) { android.util.Log.e("UI-TEST", "FAILED $name: $t", t); throw t }
+
+    private fun launch() {
+        val i = Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        // Unrelated system apps on the emulator image can crash and leave an "app keeps stopping" dialog
+        // over everything; close such dialogs and try again rather than failing on someone else's crash.
+        repeat(3) {
+            dismissSystemDialogs()
+            inst.targetContext.startActivity(i)
+            if (device.wait(Until.hasObject(By.pkg(pkg)), T / 2)) return
+        }
+        dismissSystemDialogs()
+        inst.targetContext.startActivity(i)
+        assertTrue("app started", device.wait(Until.hasObject(By.pkg(pkg)), T))
+    }
+    private fun dismissSystemDialogs() {
+        runCatching { device.executeShellCommand("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS") }
+        listOf("Close app", "Close", "Wait", "OK").forEach { label ->
+            device.findObject(By.pkg("android").text(label))?.let { runCatching { it.click() } }
+        }
+    }
+
+    @Before fun start() {
+        graph.settings.appLanguage = AppLanguage.SYSTEM // the emulator runs in English
+        launch()
+        // First run shows the short introduction; then the channels open. No profile picker, no PIN.
+        device.wait(Until.hasObject(By.text("Skip")), 8000)
+        device.findObject(By.text("Skip"))?.click()
+        need(contains("My channels"))
+        assertNull("no PIN anywhere", device.findObject(By.textContains("PIN")))
+    }
+
+    @Test fun wizardDuplicateAndVoiceList() = logged("wizard") {
+        val name = "Wizard Channel ${System.currentTimeMillis() % 100000}"
+        step("wizard")
+        tap("Create channel")
+        need(contains("Step 1 of 7"))
+        // A channel is an internal workspace: the wizard says so and asks for no external account.
+        need(By.res("channel_is_workspace"))
+        // (the explanation itself mentions YouTube and Google, so only actions and credential fields are checked)
+        for (word in listOf("Sign in", "Log in", "Connect", "Google", "YouTube")) assertNull("no external account action ($word)", device.findObject(By.clickable(true).textContains(word)))
+        need(By.clazz("android.widget.EditText")).text = name
+        for (i in 2..7) { tap("Next"); need(contains("Step $i of 7")) }
+        assertNull("no YouTube action in the wizard", device.findObject(By.clickable(true).textContains("YouTube")))
+        retry { settledClick(reveal(By.res("wizard_create"))) } // the screen title says "Create channel" too
+        step("workspace")
+        need(exact("Create new video"))
+        val created = graph.channels.channels.value.first { it.name == name }
+        assertEquals(created.id, graph.channels.active.value?.id)
+
+        step("duplicate")
+        nav("Channels")
+        need(contains("My channels"))
+        reveal(contains(name))
+        reveal(By.desc("Channel actions")).click()
+        tapC("Duplicate channel")
+        need(contains("$name (copy)"))
+        tap("Duplicate")
+        assertTrue("duplicate created", waitFor { graph.channels.channels.value.any { it.name == "$name (copy)" } })
+
+        step("voice list")
+        nav("More")
+        tap("Voice Settings")
+        revealWait(contains("Speech speed"))
+        // Kokoro (54 voices) is installed by the test setup. The selected voice is shown by name with a short description.
+        revealWait(contains("Male voice · American English"))
+        tapC("Michael")
+        need(By.res("voice_list"))
+        // The 54 voices do not fit on screen: the list must scroll to the 51st voice.
+        retry { reveal(contains("Yunyang"), swipes = 60).click() }
+        step("picked")
+        // the bottom bar with unsaved changes holds the save button on every screen size
+        tap("Save settings")
+        assertTrue("voice saved (now ${graph.channels.active.value?.name}: ${graph.channels.active.value?.voice?.forLanguage(Language.EN)})",
+            waitFor { graph.channels.active.value?.voice?.forLanguage(Language.EN)?.voiceId == "kokoro:zm_yunyang" })
+        step("done")
+    }
+
+    @Test fun appLanguageAndThemeAreIndependentOfChannels() = logged("language") {
+        val ch = runBlocking { graph.channels.create("Language Test", "") }
+        runBlocking { graph.channels.update(ch.id) { it.copy(language = Language.DE) } }
+        fun openSettings(more: String, settings: String) { nav(more); tap(settings) }
+        // The bottom navigation is always on screen: its labels show the interface language.
+        fun choose(option: String, apply: String, navChannels: String, lang: AppLanguage) {
+            tapC(option)
+            tap(apply)
+            need(exact(navChannels))
+            assertEquals(lang, graph.settings.appLanguage)
+        }
+        step("spanish")
+        openSettings("More", "Settings")
+        choose("Español", "Apply", "Canales", AppLanguage.ES)
+        step("german"); choose("Deutsch", "Aplicar", "Kanäle", AppLanguage.DE)
+        step("bulgarian"); choose("Български", "Anwenden", "Канали", AppLanguage.BG)
+        step("restart")
+        device.pressHome(); launch()
+        need(contains("Моите канали"))
+        step("english")
+        openSettings("Още", "Настройки")
+        choose("English", "Приложи", "Channels", AppLanguage.EN)
+        assertEquals(Language.DE, graph.channels.channels.value.first { it.id == ch.id }.language)
+
+        step("theme")
+        // reopen Settings so the page starts at the top (Appearance is the first section)
+        nav("Channels"); openSettings("More", "Settings")
+        tap("Light theme"); assertTrue(waitFor { graph.settings.themeMode.value == ThemeMode.LIGHT })
+        tap("Dark theme"); assertTrue(waitFor { graph.settings.themeMode.value == ThemeMode.DARK })
+        tap("Follow system"); assertTrue(waitFor { graph.settings.themeMode.value == ThemeMode.SYSTEM })
+        step("done")
+    }
+
+    /** Creates a channel and makes it the active workspace, as the switcher at the top does. */
+    private fun workspace(name: String) = runBlocking { graph.channels.create(name, "").also { graph.channels.setActive(it.id) } }
+
+    @Test fun characterStudioAnd3dViewer() = logged("characters") {
+        val ws = workspace("Characters WS ${System.currentTimeMillis() % 100000}")
+        step("create 2D")
+        nav("Characters")
+        need(contains("Characters of “${ws.name}”"))
+        tap("New 2D character")
+        need(By.clazz("android.widget.EditText")).text = "UI Hero"
+        tap("Save")
+        // The studio opened for the new character (drafts, approval and versions are covered by CharacterDeviceTest)
+        need(contains("UI Hero"))
+        revealWait(contains("Reference images"))
+        val hero = graph.characters.items.value.first { it.name == "UI Hero" }
+        assertTrue("new character has no drafts and is not approved", hero.drafts.isEmpty() && hero.activeVersion == null)
+        assertEquals("a new character belongs to the active channel", ws.id, hero.ownerChannelId)
+
+        step("3D viewer")
+        val c = runBlocking { graph.characters.create("UI Model", CharacterKind.THREE_D, ws.id) }
+        val f = File(inst.targetContext.cacheDir, "ui_model.glb").apply { writeBytes(CharacterDeviceTest.minimalGlb()) }
+        runBlocking { graph.characters.importModel(c.id, Uri.fromFile(f)) }
+        device.pressBack()
+        nav("Characters")
+        tapC("UI Model")
+        // opening the viewer: retried if the tap landed while the page was still moving
+        repeat(3) { if (device.findObject(By.res("model_viewer")) == null) { tap("Open 3D viewer"); device.wait(Until.hasObject(By.res("model_viewer")), 8000) } }
+        need(By.res("model_viewer"))
+        Thread.sleep(3000) // let Filament render frames
+        tap("Use this view")
+        assertTrue("snapshot stored", waitFor { graph.characters.library.require(c.id).references.isNotEmpty() })
+        val ref = graph.characters.library.require(c.id).references.single()
+        log("3D snapshot ${ref.width}x${ref.height} alpha=${ref.hasAlpha}")
+        assertTrue("viewer keeps most of the screen (${ref.width}x${ref.height})", ref.height >= 120)
+        // Leave the viewer like a user while the app keeps running
+        device.pressBack(); revealWait(contains("3D model")); Thread.sleep(1000); device.pressBack()
+        need(contains("Characters of “${ws.name}”"))
+        step("done")
+    }
+
+    @Test fun characterThreeDWorkflows() = logged("3d workflows") {
+        val ws = workspace("3D WS ${System.currentTimeMillis() % 100000}")
+        step("library offers both 3D paths")
+        nav("Characters")
+        need(contains("Characters of “${ws.name}”"))
+        need(exact("Import 3D model"))
+        tap("3D from images")
+        need(By.clazz("android.widget.EditText")).text = "UI Turnaround"
+        tap("Save")
+        need(contains("UI Turnaround"))
+        reveal(By.res("section_3d_from_images"))
+        val c = graph.characters.items.value.first { it.name == "UI Turnaround" }
+        step("sheet")
+        // The system photo picker cannot be driven reliably by UiAutomator: the sheet goes in through the same repository call the picker result uses.
+        val sheet = File(inst.targetContext.cacheDir, "ui_sheet.png")
+        run {
+            val b = android.graphics.Bitmap.createBitmap(660, 420, android.graphics.Bitmap.Config.ARGB_8888)
+            val cv = android.graphics.Canvas(b); cv.drawColor(android.graphics.Color.WHITE)
+            val p = android.graphics.Paint().apply { color = android.graphics.Color.rgb(48, 96, 192) }
+            for ((cx, half) in listOf(110f to 50f, 330f to 22f, 550f to 50f)) { cv.drawCircle(cx, 60f, 32f, p); cv.drawRect(cx - half, 90f, cx + half, 400f, p) }
+            sheet.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        runBlocking { graph.characters.addModelSheet(c.id, Uri.fromFile(sheet)) }
+        assertEquals("sheet split into front, side and back", setOf("FRONT", "SIDE", "BACK"),
+            graph.characters.library.require(c.id).modelInputs.map { it.view.name }.toSet())
+        step("generate")
+        // This long screen keeps redrawing while images load, so a found node can be stale by the time it is
+        // tapped: every tap below looks the target up again and taps its position, until the result is seen.
+        fun drafts() = graph.characters.library.require(c.id).modelDrafts.isNotEmpty()
+        val generated = tapUntil("generate_3d", wait = 30_000) { drafts() }
+        if (!generated) android.util.Log.e("UI-TEST", "no draft; screen text: " + device.findObjects(By.textContains("")).joinToString(" | ") { it.text ?: "" })
+        assertTrue("draft generated", generated)
+        assertNull("not used automatically", graph.characters.library.require(c.id).model)
+        step("preview draft")
+        assertTrue("viewer opened", tapUntil("preview_model_draft") { device.hasObject(By.res("model_viewer")) })
+        Thread.sleep(2500) // let Filament render the generated mesh
+        assertTrue("confirmation shown", tapUntil("use_model_draft") { device.hasObject(contains("Use this 3D model?")) })
+        // the dialog's confirm button is the lowest "Use this model" on screen
+        for (i in 1..6) {
+            if (graph.characters.library.require(c.id).model != null) break
+            runCatching { device.findObjects(exact("Use this model")).maxByOrNull { it.visibleBounds.top }!!.visibleBounds }.getOrNull()
+                ?.let { r -> device.click(r.centerX(), r.centerY()) }
+            waitFor(5000) { graph.characters.library.require(c.id).model != null }
+        }
+        assertTrue("generated model approved", waitFor { graph.characters.library.require(c.id).model?.origin == ModelOrigin.GENERATED })
+        // the studio's "Current 3D model" card shows where the model came from
+        var shown = false
+        repeat(5) { if (!shown) shown = runCatching { reveal(By.res("current_model_origin")).findObject(contains("Generated from images")) != null }.getOrDefault(false) }
+        assertTrue("current model shown as generated from images", shown)
+        step("done")
+    }
+
+    /**
+     * Channels are separate workspaces: switching the active channel at the top changes the projects and
+     * characters shown, another channel's project or character cannot be opened, and the choice survives a restart.
+     */
+    @Test fun channelWorkspacesAreSeparate() = logged("workspaces") {
+        val tag = System.currentTimeMillis() % 100000
+        val a = runBlocking { graph.channels.create("Alpha $tag", "") }
+        val b = runBlocking { graph.channels.create("Beta $tag", "") }
+        val ca = runBlocking { graph.characters.create("Alpha Hero $tag", CharacterKind.TWO_D, a.id) }
+        val cb = runBlocking { graph.characters.create("Beta Hero $tag", CharacterKind.TWO_D, b.id) }
+        // A project of channel A (made without starting a render; production is covered by the device tests)
+        val pa = studio.unwritten.core.channels.ProjectFactory.create(graph.store, graph.channels.store, a.id, "Alpha topic $tag",
+            graph.settings.activeUser.value ?: "owner", Language.EN, library = graph.characters.library)
+        assertEquals(a.id, graph.store.loadProject(pa.id)!!.settings.channelId)
+
+        fun switchTo(name: String, id: String) {
+            retry { settledClick(need(By.res("active_channel_bar"))); settledClick(need(exact(name), 5000)) }
+            assertTrue("active channel is $name", waitFor { graph.channels.active.value?.id == id })
+        }
+        step("alpha")
+        nav("Projects"); switchTo(a.name, a.id)
+        need(contains("Alpha topic $tag"))
+        nav("Characters"); need(contains("Characters of “${a.name}”"))
+        need(contains(ca.name)); assertNull("beta character hidden in alpha", device.findObject(contains(cb.name)))
+
+        step("beta")
+        switchTo(b.name, b.id)
+        need(contains("Characters of “${b.name}”"))
+        need(contains(cb.name)); assertNull("alpha character hidden in beta", device.findObject(contains(ca.name)))
+        nav("Projects")
+        assertFalse("alpha project hidden in beta", device.wait(Until.hasObject(contains("Alpha topic $tag")), 3000))
+
+        step("new video goes to the active channel")
+        nav("Create")
+        need(contains("This video is for “${b.name}”"))
+
+        step("persistence")
+        device.pressHome(); launch()
+        assertTrue(waitFor { graph.channels.active.value?.id == b.id })
+        need(contains(b.name))
+        step("done")
+    }
+
+    /** Looks [sel] up afresh and taps its position on screen until [done] holds (immune to stale nodes). */
+    /** The accessibility node with test tag [id] (what TalkBack would activate), searched in every window. */
+    private fun nodeById(id: String): android.view.accessibility.AccessibilityNodeInfo? {
+        fun walk(n: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+            n ?: return null
+            if (n.viewIdResourceName == id) return n
+            for (i in 0 until n.childCount) walk(n.getChild(i))?.let { return it }
+            return null
+        }
+        val roots = runCatching { inst.uiAutomation.windows.mapNotNull { it.root } }.getOrDefault(emptyList()).ifEmpty { listOfNotNull(inst.uiAutomation.rootInActiveWindow) }
+        for (r in roots) walk(r)?.let { return it }
+        return null
+    }
+
+    /**
+     * Activates the control tagged [id] until [done]. The control is brought on screen and activated with the
+     * accessibility click action, which does not depend on where it is drawn (a long screen that keeps redrawing
+     * made position taps land on stale or covered places); a position tap is the fallback.
+     */
+    private fun tapUntil(id: String, tries: Int = 6, wait: Long = 8_000, done: () -> Boolean): Boolean {
+        repeat(tries) { attempt ->
+            if (done()) return true
+            runCatching { reveal(By.res(id)) }
+            device.waitForIdle(2000)
+            val n = nodeById(id)
+            val clickable = n?.let { if (it.isClickable) it else generateSequence(it) { p -> p.parent }.firstOrNull { p -> p.isClickable } }
+            val acted = clickable?.isEnabled == true && clickable.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+            android.util.Log.i("UI-TEST", "tap $id try ${attempt + 1}: node=${n != null} enabled=${clickable?.isEnabled} action=$acted")
+            if (!acted) runCatching { device.findObject(By.res(id))!!.visibleBounds }.getOrNull()?.takeIf { !it.isEmpty }?.let { r -> device.click(r.centerX(), r.centerY()) }
+            if (waitFor(wait) { done() }) return true
+        }
+        return done()
+    }
+
+    private fun waitFor(timeout: Long = 15_000, cond: () -> Boolean): Boolean {
+        val end = System.currentTimeMillis() + timeout
+        while (System.currentTimeMillis() < end) { if (cond()) return true; Thread.sleep(200) }
+        return cond()
+    }
+}

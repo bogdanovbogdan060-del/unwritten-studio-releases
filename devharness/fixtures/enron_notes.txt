@@ -1,0 +1,39 @@
+SOURCE NOTE: Research notes compiled by the production team from the public record: SEC filings and litigation releases, the Report of Investigation by the Special Investigative Committee of the Board of Directors of Enron Corp. (the Powers Report, February 1, 2002), U.S. court records and contemporaneous reporting. These notes were not re-verified against live sources in this environment.
+
+Enron was formed in 1985 through the merger of Houston Natural Gas and InterNorth, a natural gas company based in Omaha, Nebraska. Kenneth Lay, the chief executive of Houston Natural Gas, became chairman and chief executive of the combined company. Enron made its headquarters in Houston, Texas.
+
+In 1992, the SEC approved Enron's request to use mark-to-market accounting for its natural gas trading contracts. Under mark-to-market accounting, Enron could record the estimated future value of a long-term contract as income in the period the contract was signed. Later changes in those estimates also flowed into reported earnings.
+
+Jeffrey Skilling joined Enron in 1990 to build a business that traded natural gas like a financial product. Skilling became president and chief operating officer of Enron in 1997. He became chief executive officer in February 2001.
+
+Andrew Fastow became Enron's chief financial officer in 1998. Fastow created and managed partnerships known as LJM1 and LJM2 that did business with Enron while he was its chief financial officer. The Powers Report found that Fastow received more than $30 million from the LJM partnerships. The Powers Report concluded that many transactions with these partnerships were designed to make Enron's financial statements look better rather than to achieve real economic objectives.
+
+Enron's reported revenue rose from $13.3 billion in 1996 to $100.8 billion in 2000. Reported revenue was $20.3 billion in 1997, $31.3 billion in 1998 and $40.1 billion in 1999. Much of the reported revenue came from trading, where Enron counted the full value of many trades as revenue.
+
+DATA: Enron reported revenue | USD | 1996=13.3 billion; 1997=20.3 billion; 1998=31.3 billion; 1999=40.1 billion; 2000=100.8 billion
+
+Fortune magazine named Enron "America's Most Innovative Company" for six consecutive years, from 1996 to 2001. In August 2000, Enron's stock reached an all-time high of $90.75 per share. On March 5, 2001, Fortune published an article by Bethany McLean titled "Is Enron Overpriced?" which questioned how Enron actually made its money.
+
+The Powers Report described special purpose entities called the Raptors, which Enron used to hedge losses on its investments. The Raptors were capitalized largely with Enron's own stock. When Enron's share price fell, the Raptors could no longer absorb the losses they were meant to cover.
+
+Skilling resigned as chief executive on August 14, 2001, after about six months in the job, citing personal reasons. Kenneth Lay returned as chief executive. In August 2001, Enron vice president Sherron Watkins wrote a memo to Lay warning: "I am incredibly nervous that we will implode in a wave of accounting scandals."
+
+On October 16, 2001, Enron reported a third-quarter loss of $618 million. In the same announcement, Enron disclosed a $1.2 billion reduction in shareholder equity, partly related to the partnerships run by Fastow. On October 22, 2001, Enron disclosed that the SEC had opened an inquiry into its transactions with the partnerships. Fastow was replaced as chief financial officer on October 24, 2001.
+
+On November 8, 2001, Enron restated its financial results for 1997 through 2000, reducing reported net income by $586 million. A proposed merger with its smaller rival Dynegy was cancelled on November 28, 2001, after credit rating agencies cut Enron's debt to junk status. By the end of November 2001, Enron shares were trading below $1.
+
+On December 2, 2001, Enron filed for Chapter 11 bankruptcy protection in New York. With $63.4 billion in assets, it was the largest corporate bankruptcy in American history at that time. Enron had about 20,000 employees.
+
+Many Enron employees held Enron stock in their 401(k) retirement plan. About 62 percent of the plan's assets were invested in Enron stock at the end of 2000. When the stock collapsed, many employees lost most of their retirement savings.
+
+Arthur Andersen, Enron's auditor, destroyed Enron-related documents in October and November 2001. In June 2002, a federal jury in Houston convicted Arthur Andersen of obstruction of justice. The firm surrendered its licenses to practice as certified public accountants in August 2002. In 2005, the U.S. Supreme Court overturned the conviction in Arthur Andersen LLP v. United States because the jury instructions were flawed.
+
+In May 2002, the Federal Energy Regulatory Commission released internal Enron memos describing trading strategies used during the California energy crisis of 2000 and 2001. The strategies had names such as "Death Star" and "Get Shorty."
+
+In July 2002, President George W. Bush signed the Sarbanes-Oxley Act into law. The law requires chief executives and chief financial officers to certify their companies' financial reports. It also created the Public Company Accounting Oversight Board to supervise auditors.
+
+In January 2004, Fastow pleaded guilty to two counts of conspiracy. In September 2006, he was sentenced to six years in prison.
+
+On May 25, 2006, a federal jury in Houston convicted Kenneth Lay and Jeffrey Skilling. Skilling was convicted on 19 counts, including conspiracy, securities fraud and insider trading. Lay was convicted on all six counts against him. Prosecutors alleged that the executives had lied to investors about the company's financial condition.
+
+Kenneth Lay died on July 5, 2006, before he could be sentenced, and his conviction was later vacated. In October 2006, Skilling was sentenced to 24 years in prison. In 2010, the Supreme Court narrowed the honest-services fraud law in Skilling v. United States. In 2013, Skilling's sentence was reduced to 14 years. He was released from federal custody in 2019.

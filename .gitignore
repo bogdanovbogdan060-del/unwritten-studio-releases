@@ -1,0 +1,36 @@
+.gradle/
+build/
+*/build/
+local.properties
+.idea/
+*.iml
+/out/
+/models/
+*.gguf
+*.onnx
+/run/
+.cxx/
+/androidcheck/build/
+/app/libs/sherpa-onnx/
+/uicheck/build/
+
+# Secrets and signing material (never commit)
+.env
+.env.*
+*.keystore
+*.jks
+keystore.properties
+google-services.json
+secrets.properties
+
+# Generated media, logs and OS/editor files
+*.log
+*.mp4
+*.wav
+*.apk
+*.aab
+captures/
+.externalNativeBuild/
+.DS_Store
+Thumbs.db
+.vscode/
