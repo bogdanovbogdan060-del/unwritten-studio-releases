@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -190,10 +191,24 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
     var confirmUseDraft by remember { mutableStateOf<ModelDraft?>(null) }
     // When pictures for the 3D model are added, the Generate button is brought on screen (it can be far down).
     val generateInView = remember { BringIntoViewRequester() }
-    var seenModelInputs by remember { mutableStateOf(c.modelInputs.size) }
+    var seenModelInputs by rememberSaveable { mutableStateOf(c.modelInputs.size) }
     LaunchedEffect(c.modelInputs.size) {
         if (c.modelInputs.size > seenModelInputs) runCatching { generateInView.bringIntoView() }
         seenModelInputs = c.modelInputs.size
+    }
+    // A newly generated 3D draft appears below the Generate button: it is brought on screen with its Preview and Use buttons.
+    val newestDraftInView = remember { BringIntoViewRequester() }
+    var seenModelDrafts by rememberSaveable { mutableStateOf(c.modelDrafts.size) }
+    LaunchedEffect(c.modelDrafts.size) {
+        if (c.modelDrafts.size > seenModelDrafts) { withFrameNanos { }; runCatching { newestDraftInView.bringIntoView() } }
+        seenModelDrafts = c.modelDrafts.size
+    }
+    // When a model is set or replaced (a draft is used, or a file is imported), its card is brought on screen.
+    val currentModelInView = remember { BringIntoViewRequester() }
+    var seenModelFile by rememberSaveable { mutableStateOf(c.model?.file) }
+    LaunchedEffect(c.model?.file) {
+        if (c.model != null && c.model?.file != seenModelFile) { withFrameNanos { }; runCatching { currentModelInView.bringIntoView() } }
+        seenModelFile = c.model?.file
     }
     fun run(block: suspend () -> Unit) { busy = true; error = null; info = null; scope.launchUi { try { block() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { error = userMessage(ctx, e) } finally { busy = false } } }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -353,7 +368,7 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
             val threeDSections: @Composable () -> Unit = {
                 // 3D: two separate workflows. A builds a model from pictures on the phone; B imports a model file.
                 c.model?.let { m ->
-                    SectionCard(stringResource(R.string.current_model)) {
+                    SectionCard(stringResource(R.string.current_model), modifier = Modifier.bringIntoViewRequester(currentModelInView)) {
                         Box(Modifier.testTag("current_model_origin")) { KeyValue(stringResource(R.string.model_origin), stringResource(if (m.origin == ModelOrigin.GENERATED) R.string.origin_GENERATED else R.string.origin_IMPORTED)) }
                         if (m.origin == ModelOrigin.IMPORTED) KeyValue(stringResource(R.string.file), m.sourceName)
                         KeyValue(stringResource(R.string.format), m.info.format.name)
@@ -404,7 +419,8 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                         Text(stringResource(R.string.model_drafts_title), style = MaterialTheme.typography.titleMedium)
                         Text(stringResource(R.string.model_drafts_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
                         c.modelDrafts.reversed().forEach { d ->
-                            Column(Modifier.fillMaxWidth().testTag("model_draft"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val newest = d.id == c.modelDrafts.last().id
+                            Column(Modifier.fillMaxWidth().let { if (newest) it.bringIntoViewRequester(newestDraftInView) else it }.testTag("model_draft"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(formatDate(d.createdAt) + " · " + stringResource(if (d.report.method == "silhouette_hull") R.string.method_silhouette_hull else R.string.method_front_inflation), style = MaterialTheme.typography.bodyMedium)
                                 Text(stringResource(R.string.triangles_n, d.report.triangles) + " · %.1f MB".format(d.bytes / 1_048_576.0), color = Muted, style = MaterialTheme.typography.bodyMedium)
                                 d.report.warnings.forEach { w -> warningRes(w)?.let { Text("• " + stringResource(it), color = GoldLight, style = MaterialTheme.typography.bodyMedium) } }

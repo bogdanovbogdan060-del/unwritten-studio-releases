@@ -388,9 +388,24 @@ class AppUiTest {
             val bounds = android.graphics.Rect().also { r -> n?.getBoundsInScreen(r) }
             android.util.Log.i("UI-TEST", "tap $id try ${attempt + 1}: node=${n != null} visible=${n?.isVisibleToUser} bounds=$bounds enabled=${clickable?.isEnabled} action=$acted studioBusy=${nodeById("studio_busy") != null}")
             if (!acted) runCatching { device.findObject(By.res(id))!!.visibleBounds }.getOrNull()?.takeIf { !it.isEmpty }?.let { r -> device.click(r.centerX(), r.centerY()) }
+            if (n == null) logTree("no node $id")
             if (waitFor(wait) { done() }) return true
         }
         return done()
+    }
+
+    /** Logs every tagged or labelled node of the accessibility tree with its bounds (diagnostics). */
+    private fun logTree(why: String) = runCatching {
+        val out = StringBuilder()
+        fun walk(n: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
+            n ?: return
+            val r = android.graphics.Rect().also { n.getBoundsInScreen(it) }
+            val label = listOfNotNull(n.viewIdResourceName?.let { "#$it" }, n.text?.toString()?.take(40), if (n.isScrollable) "[scrollable]" else null).joinToString(" ")
+            if (label.isNotEmpty()) out.append("$label $r; ")
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        inst.uiAutomation.rootInActiveWindow?.let { walk(it, 0) }
+        out.toString().chunked(3000).forEach { android.util.Log.i("UI-TEST", "tap tree ($why): $it") }
     }
 
     private fun waitFor(timeout: Long = 15_000, cond: () -> Boolean): Boolean {
