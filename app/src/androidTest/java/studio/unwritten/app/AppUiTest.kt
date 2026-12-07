@@ -232,12 +232,12 @@ class AppUiTest {
         device.pressBack()
         nav("Characters")
         tapC("UI Model")
-        // opening the viewer: retried if the tap landed while the page was still moving
-        repeat(3) { if (device.findObject(By.res("model_viewer")) == null) { tap("Open 3D viewer"); device.wait(Until.hasObject(By.res("model_viewer")), 8000) } }
+        // Opening the viewer: activated through its accessibility node (looking it up by text can miss it while
+        // the screen's accessibility tree is being rebuilt), retried until the viewer is on screen.
+        assertTrue("3D viewer opened", tapUntil("open_3d_viewer") { device.hasObject(By.res("model_viewer")) })
         need(By.res("model_viewer"))
         Thread.sleep(3000) // let Filament render frames
-        tap("Use this view")
-        assertTrue("snapshot stored", waitFor { graph.characters.library.require(c.id).references.isNotEmpty() })
+        assertTrue("snapshot stored", tapUntil("use_this_view") { graph.characters.library.require(c.id).references.isNotEmpty() })
         val ref = graph.characters.library.require(c.id).references.single()
         log("3D snapshot ${ref.width}x${ref.height} alpha=${ref.hasAlpha}")
         assertTrue("viewer keeps most of the screen (${ref.width}x${ref.height})", ref.height >= 120)

@@ -134,7 +134,7 @@ fun ModelViewerScreen(graph: AppGraph, id: String, draftId: String? = null, back
             ErrorText(error); SuccessText(info)
             Text(stringResource(R.string.save_view_as), color = Muted)
             ChoiceChips(listOf(ReferenceView.PRIMARY, ReferenceView.FULL_BODY, ReferenceView.PORTRAIT, ReferenceView.SIDE, ReferenceView.BACK), view, { viewLabel(it) }) { view = it }
-            GoldButton(stringResource(R.string.use_this_view), Modifier.fillMaxWidth(), enabled = holder != null) {
+            GoldButton(stringResource(R.string.use_this_view), Modifier.fillMaxWidth().testTag("use_this_view"), enabled = holder != null) {
                 val bmp = holder?.snapshot()
                 if (bmp == null) { error = "—"; return@GoldButton }
                 scope.launchUi {

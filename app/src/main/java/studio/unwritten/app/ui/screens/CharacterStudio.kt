@@ -361,7 +361,7 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                         KeyValue(stringResource(R.string.rigged), stringResource(if (m.info.hasSkin) R.string.yes else R.string.no))
                         if (m.origin == ModelOrigin.IMPORTED) KeyValue(stringResource(R.string.animations), m.info.animations.toString())
                         m.report?.let { r -> Text(stringResource(R.string.triangles_n, r.triangles), color = Muted, style = MaterialTheme.typography.bodyMedium) }
-                        GoldButton(stringResource(R.string.open_3d_viewer), Modifier.fillMaxWidth()) { open3d(c.id, null) }
+                        GoldButton(stringResource(R.string.open_3d_viewer), Modifier.fillMaxWidth().testTag("open_3d_viewer")) { open3d(c.id, null) }
                         TextButton({ run { graph.characters.removeModel(c.id) } }, enabled = !busy) { Text(stringResource(R.string.remove_model), color = Danger) }
                     }
                 }
