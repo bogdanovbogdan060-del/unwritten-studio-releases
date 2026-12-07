@@ -234,8 +234,7 @@ class AppUiTest {
         tapC("UI Model")
         // Opening the viewer: activated through its accessibility node (looking it up by text can miss it while
         // the screen's accessibility tree is being rebuilt), retried until the viewer is on screen.
-        assertTrue("3D viewer opened", tapUntil("open_3d_viewer") { device.hasObject(By.res("model_viewer")) })
-        need(By.res("model_viewer"))
+        assertTrue("3D viewer opened", tapUntil("open_3d_viewer") { viewerShown() })
         Thread.sleep(3000) // let Filament render frames
         assertTrue("snapshot stored", tapUntil("use_this_view") { graph.characters.library.require(c.id).references.isNotEmpty() })
         val ref = graph.characters.library.require(c.id).references.single()
@@ -281,7 +280,7 @@ class AppUiTest {
         assertTrue("draft generated", generated)
         assertNull("not used automatically", graph.characters.library.require(c.id).model)
         step("preview draft")
-        assertTrue("viewer opened", tapUntil("preview_model_draft") { device.hasObject(By.res("model_viewer")) })
+        assertTrue("viewer opened", tapUntil("preview_model_draft") { viewerShown() })
         Thread.sleep(2500) // let Filament render the generated mesh
         assertTrue("confirmation shown", tapUntil("use_model_draft") { device.hasObject(contains("Use this 3D model?")) })
         // the dialog's confirm button is the lowest "Use this model" on screen
@@ -340,6 +339,24 @@ class AppUiTest {
         assertTrue(waitFor { graph.channels.active.value?.id == b.id })
         need(contains(b.name))
         step("done")
+    }
+
+    /**
+     * True when the 3D viewer is on screen: its Filament TextureView (the only one in the app) is attached and shown
+     * in the resumed activity. Read from the app's own view hierarchy, which does not depend on the accessibility
+     * tree (on the emulator that tree intermittently reports missing children, so a lookup there can miss the viewer).
+     */
+    private fun viewerShown(): Boolean {
+        var found = false
+        inst.runOnMainSync {
+            fun walk(v: android.view.View) {
+                if (v is android.view.TextureView && v.isShown && v.width > 0 && v.height > 0) found = true
+                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+            androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).forEach { walk(it.window.decorView) }
+        }
+        return found
     }
 
     /** The accessibility node with test tag [id] (what TalkBack would activate), searched in every window. */

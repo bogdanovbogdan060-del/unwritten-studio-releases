@@ -46,7 +46,7 @@ echo "== Test failures reported by the runner (logcat) =="
 grep -E "TestRunner: (failed|finished|started)" "$REPORT/logcat.txt" | tail -20 || true
 grep -A25 "TestRunner: ----- begin exception -----" "$REPORT/logcat.txt" | head -80 || true
 echo "== UI test steps and app crashes =="
-grep -E "UI-TEST : (step|3D|FAILED|hierarchy)" "$REPORT/logcat.txt" | head -80 || true
+grep -E "UI-TEST : (step|3D|FAILED|hierarchy|tap|no draft)" "$REPORT/logcat.txt" | head -200 || true
 grep -A30 "FATAL EXCEPTION" "$REPORT/logcat.txt" | head -90 || true
 echo "== Filament =="
 grep -E "Filament|filament" "$REPORT/logcat.txt" | grep -v NamespaceManager | tail -40 || true
