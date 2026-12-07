@@ -246,6 +246,52 @@ class AppUiTest {
         step("done")
     }
 
+    /**
+     * Colour check of the real viewer: a flat colour card (known sRGB swatches in a mipmapped PNG) is rendered by
+     * Filament and read back through "Use this view". Unlit swatches must come back as authored, and a lit (PBR)
+     * card must be lit, not black.
+     */
+    @Test fun viewerShowsTrueColours() = logged("3d colours") {
+        val ws = workspace("Colour WS ${System.currentTimeMillis() % 100000}")
+        val c = runBlocking { graph.characters.create("UI Colour Card", CharacterKind.THREE_D, ws.id) }
+        val swatches = listOf(0xFF1A1A1A.toInt(), 0xFFD4AF37.toInt(), 0xFF808080.toInt(), 0xFFC8C8C8.toInt()) // suit black, gold, mid grey, pale
+        fun snapshotOf(glb: ByteArray, name: String): android.graphics.Bitmap {
+            val f = File(inst.targetContext.cacheDir, "$name.glb").apply { writeBytes(glb) }
+            runBlocking { graph.characters.importModel(c.id, Uri.fromFile(f)) }
+            val before = graph.characters.library.require(c.id).references.size
+            nav("Characters")
+            tapC("UI Colour Card")
+            assertTrue("3D viewer opened", tapUntil("open_3d_viewer") { viewerShown() })
+            Thread.sleep(3000) // let Filament render frames
+            assertTrue("snapshot stored", tapUntil("use_this_view") { graph.characters.library.require(c.id).references.size > before })
+            val ch = graph.characters.library.require(c.id)
+            val ref = ch.references.last()
+            device.pressBack(); revealWait(contains("3D model")); device.pressBack()
+            return android.graphics.BitmapFactory.decodeFile(graph.characters.file(ch, ref.originalFile).path) ?: error("snapshot does not decode")
+        }
+        fun opaque(b: android.graphics.Bitmap): IntArray {
+            val px = IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }
+            return px.filter { (it ushr 24) > 250 }.toIntArray().also { assertTrue("the model covers the view (${it.size} of ${px.size} pixels)", it.size > px.size / 100) }
+        }
+        fun near(a: Int, b: Int) = (0..2).all { s -> kotlin.math.abs(((a shr (s * 8)) and 255) - ((b shr (s * 8)) and 255)) <= 12 }
+        fun hex(v: Int) = "#%06X".format(v and 0xFFFFFF)
+
+        step("unlit card")
+        val unlit = opaque(snapshotOf(ColourCard.glb(swatches, lit = false), "colour_card"))
+        for (w in swatches) {
+            val share = unlit.count { near(it, w) }.toDouble() / unlit.size
+            log("3D colour ${hex(w)}: ${"%.1f".format(share * 100)} % of the card; most common nearby ${hex(unlit.filter { p -> (0..2).all { s -> kotlin.math.abs(((p shr (s * 8)) and 255) - ((w shr (s * 8)) and 255)) <= 48 } }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: 0)}")
+            assertTrue("swatch ${hex(w)} is shown as authored (${"%.1f".format(share * 100)} % of the card within ±12)", share > 0.15)
+        }
+
+        step("lit card")
+        val lit = opaque(snapshotOf(ColourCard.glb(List(4) { 0xFFA0A0A0.toInt() }, lit = true), "colour_card_lit"))
+        val median = lit.map { maxOf((it shr 16) and 255, (it shr 8) and 255, it and 255) }.sorted()[lit.size / 2]
+        log("3D lit card median brightness $median")
+        assertTrue("a lit model is lit, not black (median $median)", median in 50..250)
+        step("done")
+    }
+
     @Test fun characterThreeDWorkflows() = logged("3d workflows") {
         val ws = workspace("3D WS ${System.currentTimeMillis() % 100000}")
         step("library offers both 3D paths")

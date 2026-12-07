@@ -106,6 +106,19 @@ object ModelFiles {
         }
     }
 
+    /**
+     * True when every material of the model is unlit (`KHR_materials_unlit`), as in the generated reconstructions.
+     * Such colours are final display colours, so the viewer must show them without tone-mapping offsets.
+     * False for models with lit (PBR) materials or without materials, and when the file cannot be read.
+     */
+    fun unlitOnly(file: File): Boolean = runCatching {
+        val bytes = file.readBytes()
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val json = if (bytes.size >= 20 && bb.getInt(0) == MAGIC) String(bytes, 20, bb.getInt(12), Charsets.UTF_8) else String(bytes, Charsets.UTF_8)
+        val materials = Json.parseToJsonElement(json).jsonObject["materials"]?.jsonArray.orEmpty()
+        materials.isNotEmpty() && materials.all { it.jsonObject["extensions"]?.jsonObject?.containsKey("KHR_materials_unlit") == true }
+    }.getOrDefault(false)
+
     /** Portable replacement for InputStream.readNBytes (Android API < 33). */
     private fun readExactly(s: java.io.InputStream, n: Int): ByteArray {
         val b = ByteArray(n); var off = 0

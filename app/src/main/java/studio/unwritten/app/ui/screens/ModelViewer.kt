@@ -20,7 +20,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
+import com.google.android.filament.IndirectLight
+import com.google.android.filament.Texture
+import com.google.android.filament.ToneMapper
 import com.google.android.filament.Renderer
 import com.google.android.filament.View
 import com.google.android.filament.android.UiHelper
@@ -33,6 +37,7 @@ import studio.unwritten.app.R
 import studio.unwritten.app.ui.*
 import studio.unwritten.app.ui.theme.*
 import studio.unwritten.core.channels.ReferenceView
+import studio.unwritten.core.character.ModelFiles
 import studio.unwritten.core.character.ModelFormat
 import studio.unwritten.core.character.CharacterModel
 import studio.unwritten.core.character.ModelOrigin
@@ -45,9 +50,88 @@ private object FilamentRuntime {
     fun init() { if (!ready) synchronized(this) { if (!ready) { Utils.init(); ready = true } } }
 }
 
+/**
+ * Colour management, lighting and anti-aliasing of the 3D viewer.
+ *
+ * - Post-processing stays on: it is where Filament encodes linear colour for the sRGB screen. Without it every
+ *   colour is shown far too dark (a reference value of 128 appears as 55; the black suit and gold turn almost black).
+ * - Tone mapping depends on the model:
+ *   - Unlit models (the reconstructions, whose texture colours are final): identity (linear) mapping, so every
+ *     colour is shown exactly as in the source picture. PBR Neutral would subtract its 4 % Fresnel offset and turn
+ *     the black suit (26) into about 2.
+ *   - Lit (PBR) models: Khronos PBR Neutral. Base colours under neutral light are shown as authored; only the
+ *     brightest highlights are compressed.
+ * - Studio lighting for physically based models: a soft environment (brighter above, darker below) for ambient
+ *   light and reflections, which metals such as gold need, plus a key light from the upper front.
+ * - Anti-aliasing: 4× multisampling where the GPU supports ES 3.1-class features; FXAA is never used (its shader
+ *   fails on some drivers).
+ */
+internal object StudioLook {
+    /** Camera exposure of [ModelViewer] (f/16, 1/125 s, ISO 100): EV100 ≈ 14.97, i.e. 1 / 38 400. */
+    private const val EXPOSURE_INVERSE = 38_400f
+    /** Environment radiance (relative, linear): top of the sky, horizon, floor. */
+    private const val TOP = 0.90f; private const val HORIZON = 0.55f; private const val FLOOR = 0.20f
+
+    fun apply(engine: Engine, viewer: ModelViewer, unlitOnly: Boolean) {
+        val view = viewer.view
+        view.isPostProcessingEnabled = true
+        view.antiAliasing = View.AntiAliasing.NONE
+        view.colorGrading = ColorGrading.Builder()
+            .toneMapper(if (unlitOnly) ToneMapper.Linear() else ToneMapper.PBRNeutralToneMapper()).build(engine)
+        view.dithering = View.Dithering.TEMPORAL
+        if (engine.activeFeatureLevel.ordinal >= Engine.FeatureLevel.FEATURE_LEVEL_2.ordinal)
+            view.multiSampleAntiAliasingOptions = View.MultiSampleAntiAliasingOptions().apply { enabled = true; sampleCount = 4 }
+
+        // Ambient (spherical harmonics, 2 bands): radiance a + b·y gives irradiance a + (2/3)·b·n.y (pre-scaled
+        // the way Filament expects; sh[0] is the average). Reflections: the same gradient as a cubemap.
+        val a = (TOP + FLOOR) / 2f; val b = (TOP - FLOOR) / 2f
+        val sh = floatArrayOf(a, a, a, (2f / 3f) * b, (2f / 3f) * b, (2f / 3f) * b, 0f, 0f, 0f, 0f, 0f, 0f)
+        viewer.scene.indirectLight = IndirectLight.Builder()
+            .reflections(gradientCubemap(engine))
+            .irradiance(2, sh)
+            .intensity(EXPOSURE_INVERSE)
+            .build(engine)
+        // Key light: from the upper front instead of straight down, so faces and the front of the body are lit.
+        val lm = engine.lightManager
+        val li = lm.getInstance(viewer.light)
+        if (li != 0) {
+            lm.setDirection(li, -0.35f, -0.70f, -0.62f)
+            lm.setIntensity(li, 60_000f)
+        }
+    }
+
+    /** Studio environment: brighter above, a neutral horizon, darker below. Smooth, so every mip level can share it. */
+    private fun radiance(y: Float): Float = if (y >= 0f) HORIZON + (TOP - HORIZON) * y else HORIZON + (HORIZON - FLOOR) * y
+
+    private fun gradientCubemap(engine: Engine): Texture {
+        val size = 32
+        val levels = 6 // 32, 16, 8, 4, 2, 1
+        val tex = Texture.Builder().width(size).height(size).levels(levels)
+            .sampler(Texture.Sampler.SAMPLER_CUBEMAP).format(Texture.InternalFormat.RGBA16F).build(engine)
+        for (level in 0 until levels) {
+            val s = size shr level
+            val buf = ByteBuffer.allocateDirect(s * s * 6 * 4 * 4).order(ByteOrder.nativeOrder())
+            val f = buf.asFloatBuffer()
+            for (face in 0 until 6) for (y in 0 until s) for (x in 0 until s) {
+                // texel centre in [-1, 1]; face order +x, -x, +y, -y, +z, -z (OpenGL cubemap convention)
+                val u = 2f * (x + 0.5f) / s - 1f; val v = 2f * (y + 0.5f) / s - 1f
+                val dirY = when (face) { 0, 1 -> -v; 2 -> 1f; 3 -> -1f; else -> -v }
+                val len = kotlin.math.sqrt(u * u + v * v + 1f)
+                val r = radiance(dirY / len)
+                f.put(r); f.put(r); f.put(r); f.put(1f)
+            }
+            buf.rewind()
+            tex.setImage(engine, level, 0, 0, 0, s, s, 6, Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.FLOAT))
+        }
+        return tex
+    }
+}
+
 /** Live Filament view of a glTF/GLB/VRM model: one finger rotates, two fingers zoom and move. */
 private class ModelView(val texture: TextureView, file: File, format: ModelFormat) {
-    private val engine = Engine.create()
+    // Filament starts every device at FEATURE_LEVEL_1 unless asked for more; use what the GPU really supports.
+    // (Reading activeFeatureLevel alone made every phone look like a weak GPU.)
+    private val engine = Engine.create().also { e -> runCatching { e.setActiveFeatureLevel(e.supportedFeatureLevel) } }
     private val ui = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply { isOpaque = false }
     val viewer = ModelViewer(texture, engine, ui)
     private val frame = object : Choreographer.FrameCallback {
@@ -64,16 +148,7 @@ private class ModelView(val texture: TextureView, file: File, format: ModelForma
         })
         texture.isOpaque = false
         viewer.view.blendMode = View.BlendMode.TRANSLUCENT
-        // FXAA uses a post-process shader that some GPU drivers (e.g. the emulator's SwiftShader) fail to compile,
-        // which aborts Filament. Hardware multisampling gives smooth edges without any extra shader.
-        viewer.view.antiAliasing = View.AntiAliasing.NONE
-        if (engine.activeFeatureLevel.ordinal <= Engine.FeatureLevel.FEATURE_LEVEL_1.ordinal) {
-            // OpenGL ES 3.0-class GPUs (and the emulator's software GPU): render the preview without the post-processing
-            // passes, whose shaders such drivers may fail to compile. Real phone GPUs with ES 3.1+ keep full quality.
-            viewer.view.isPostProcessingEnabled = false
-        } else {
-            viewer.view.multiSampleAntiAliasingOptions = View.MultiSampleAntiAliasingOptions().apply { enabled = true; sampleCount = 4 }
-        }
+        StudioLook.apply(engine, viewer, unlitOnly = ModelFiles.unlitOnly(file))
         viewer.renderer.clearOptions = Renderer.ClearOptions().apply { clear = true; clearColor = floatArrayOf(0f, 0f, 0f, 0f) }
         @Suppress("ClickableViewAccessibility") texture.setOnTouchListener(viewer)
         val bytes = file.readBytes()
