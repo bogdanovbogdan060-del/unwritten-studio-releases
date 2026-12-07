@@ -165,9 +165,16 @@ class AppUiTest {
         tapC("Michael")
         need(By.res("voice_list"))
         // The 54 voices do not fit on screen: the list must scroll to the 51st voice.
-        retry { reveal(contains("Yunyang"), swipes = 60).click() }
+        // A tap that lands while the list is still scrolling only stops the scroll: tap again until the choice
+        // registers, which shows the bar with unsaved changes (it holds the save button on every screen size).
+        var picked = false
+        repeat(3) {
+            if (!picked) {
+                retry { settledClick(reveal(contains("Yunyang"), swipes = 60)) }
+                picked = device.wait(Until.hasObject(exact("Save settings")), 5000)
+            }
+        }
         step("picked")
-        // the bottom bar with unsaved changes holds the save button on every screen size
         tap("Save settings")
         assertTrue("voice saved (now ${graph.channels.active.value?.name}: ${graph.channels.active.value?.voice?.forLanguage(Language.EN)})",
             waitFor { graph.channels.active.value?.voice?.forLanguage(Language.EN)?.voiceId == "kokoro:zm_yunyang" })
