@@ -342,7 +342,6 @@ class AppUiTest {
         step("done")
     }
 
-    /** Looks [sel] up afresh and taps its position on screen until [done] holds (immune to stale nodes). */
     /** The accessibility node with test tag [id] (what TalkBack would activate), searched in every window. */
     private fun nodeById(id: String): android.view.accessibility.AccessibilityNodeInfo? {
         fun walk(n: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
@@ -366,10 +365,11 @@ class AppUiTest {
             if (done()) return true
             runCatching { reveal(By.res(id)) }
             device.waitForIdle(2000)
-            val n = nodeById(id)
+            val n = nodeById(id)?.also { it.refresh() } // read the control's current state, not a cached copy
             val clickable = n?.let { if (it.isClickable) it else generateSequence(it) { p -> p.parent }.firstOrNull { p -> p.isClickable } }
             val acted = clickable?.isEnabled == true && clickable.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
-            android.util.Log.i("UI-TEST", "tap $id try ${attempt + 1}: node=${n != null} enabled=${clickable?.isEnabled} action=$acted")
+            val bounds = android.graphics.Rect().also { r -> n?.getBoundsInScreen(r) }
+            android.util.Log.i("UI-TEST", "tap $id try ${attempt + 1}: node=${n != null} visible=${n?.isVisibleToUser} bounds=$bounds enabled=${clickable?.isEnabled} action=$acted studioBusy=${nodeById("studio_busy") != null}")
             if (!acted) runCatching { device.findObject(By.res(id))!!.visibleBounds }.getOrNull()?.takeIf { !it.isEmpty }?.let { r -> device.click(r.centerX(), r.centerY()) }
             if (waitFor(wait) { done() }) return true
         }

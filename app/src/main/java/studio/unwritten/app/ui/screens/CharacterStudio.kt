@@ -16,6 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -149,6 +151,7 @@ private fun recipeLabel(r: DraftRecipe) = stringResource(when (r.style) { DraftS
  * Character Studio: references by view → local drafts → compare → approve a version. Drafts are prepared on the
  * phone from the user's own images (no AI image generation); approval is always an explicit action.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d: (String, String?) -> Unit) {
     val items by graph.characters.items.collectAsStateWithLifecycle()
@@ -185,6 +188,13 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
     var singleView by remember { mutableStateOf(TurnaroundView.FRONT) }
     var sideFacesRight by remember { mutableStateOf(true) }
     var confirmUseDraft by remember { mutableStateOf<ModelDraft?>(null) }
+    // When pictures for the 3D model are added, the Generate button is brought on screen (it can be far down).
+    val generateInView = remember { BringIntoViewRequester() }
+    var seenModelInputs by remember { mutableStateOf(c.modelInputs.size) }
+    LaunchedEffect(c.modelInputs.size) {
+        if (c.modelInputs.size > seenModelInputs) runCatching { generateInView.bringIntoView() }
+        seenModelInputs = c.modelInputs.size
+    }
     fun run(block: suspend () -> Unit) { busy = true; error = null; info = null; scope.launchUi { try { block() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { error = userMessage(ctx, e) } finally { busy = false } } }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) { val r = replaceRef; run { if (r != null) graph.characters.replaceReference(c.id, r, uri) else graph.characters.addReference(c.id, uri, uploadView) } }
@@ -205,7 +215,7 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
             Text(c.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             IconButton({ renaming = true }) { Icon(Icons.Filled.Edit, stringResource(R.string.rename), tint = Muted) }
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Gold)
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("studio_busy"), color = Gold)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.m)) {
             ErrorText(error); SuccessText(info)
             // Status
@@ -232,182 +242,188 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                 }
             }
 
-            // 1 · References
-            SectionCard("1 · " + stringResource(R.string.reference_images)) {
-                Text(stringResource(R.string.references_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                c.references.forEach { ref ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                        CharImage(graph, c, ref.workingFile, 84.dp, viewLabel(ref.view))
-                        Column(Modifier.weight(1f)) {
-                            var viewMenu by remember { mutableStateOf(false) }
-                            Box {
-                                TextButton({ viewMenu = true }) { Text(viewLabel(ref.view), color = Gold); Icon(Icons.Filled.ArrowDropDown, null, tint = Gold) }
-                                DropdownMenu(viewMenu, { viewMenu = false }) {
-                                    ReferenceView.entries.forEach { v -> DropdownMenuItem(text = { Text(viewLabel(v)) }, onClick = { viewMenu = false; run { graph.characters.setReferenceView(c.id, ref.id, v) } }) }
+            // A character made as "3D from images" opens on its 3D workflow; a 2D character on its 2D workflow.
+            // (Previously the 3D section always came after the whole 2D workflow, far down a long screen.)
+            val twoDSections: @Composable () -> Unit = {
+                // 1 · References
+                SectionCard("1 · " + stringResource(R.string.reference_images)) {
+                    Text(stringResource(R.string.references_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    c.references.forEach { ref ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                            CharImage(graph, c, ref.workingFile, 84.dp, viewLabel(ref.view))
+                            Column(Modifier.weight(1f)) {
+                                var viewMenu by remember { mutableStateOf(false) }
+                                Box {
+                                    TextButton({ viewMenu = true }) { Text(viewLabel(ref.view), color = Gold); Icon(Icons.Filled.ArrowDropDown, null, tint = Gold) }
+                                    DropdownMenu(viewMenu, { viewMenu = false }) {
+                                        ReferenceView.entries.forEach { v -> DropdownMenuItem(text = { Text(viewLabel(v)) }, onClick = { viewMenu = false; run { graph.characters.setReferenceView(c.id, ref.id, v) } }) }
+                                    }
+                                }
+                                Text("${ref.width}×${ref.height} · ${stringResource(if (ref.hasAlpha) R.string.transparent_bg else R.string.opaque_bg)}", color = Muted, style = MaterialTheme.typography.bodyMedium)
+                                Row {
+                                    TextButton({ replaceRef = ref.id; pick.launch(imageOnly) }, enabled = !busy) { Text(stringResource(R.string.replace), color = Gold) }
+                                    TextButton({ run { graph.characters.removeReference(c.id, ref.id) } }, enabled = !busy) { Text(stringResource(R.string.delete), color = Danger) }
                                 }
                             }
-                            Text("${ref.width}×${ref.height} · ${stringResource(if (ref.hasAlpha) R.string.transparent_bg else R.string.opaque_bg)}", color = Muted, style = MaterialTheme.typography.bodyMedium)
-                            Row {
-                                TextButton({ replaceRef = ref.id; pick.launch(imageOnly) }, enabled = !busy) { Text(stringResource(R.string.replace), color = Gold) }
-                                TextButton({ run { graph.characters.removeReference(c.id, ref.id) } }, enabled = !busy) { Text(stringResource(R.string.delete), color = Danger) }
+                        }
+                    }
+                    Text(stringResource(R.string.add_reference_as), color = Muted)
+                    ChoiceChips(ReferenceView.entries, uploadView, { viewLabel(it) }) { uploadView = it }
+                    QuietButton(stringResource(R.string.upload_from_gallery), Modifier.fillMaxWidth(), enabled = !busy) { replaceRef = null; pick.launch(imageOnly) }
+                    Text(stringResource(R.string.originals_kept), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                }
+
+                // 2 · Create a draft
+                SectionCard("2 · " + stringResource(R.string.create_draft)) {
+                    Text(stringResource(R.string.draft_honesty), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    ChoiceChips(DraftStyle.entries, recipe.style, { stringResource(when (it) { DraftStyle.ORIGINAL -> R.string.style_original; DraftStyle.CUTOUT -> R.string.style_cutout; DraftStyle.STICKER -> R.string.style_sticker }) }) { recipe = recipe.copy(style = it) }
+                    Text(stringResource(when (recipe.style) { DraftStyle.ORIGINAL -> R.string.style_original_explain; DraftStyle.CUTOUT -> R.string.style_cutout_explain; DraftStyle.STICKER -> R.string.style_sticker_explain }), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    if (recipe.style != DraftStyle.ORIGINAL) {
+                        Text("${stringResource(R.string.background_tolerance)}: ${recipe.tolerance}")
+                        Slider(recipe.tolerance.toFloat(), { recipe = recipe.copy(tolerance = Math.round(it)) }, valueRange = 8f..90f, colors = SliderDefaults.colors(thumbColor = Gold, activeTrackColor = Gold))
+                    }
+                    if (recipe.style == DraftStyle.STICKER) {
+                        Text(stringResource(R.string.outline_color), color = Muted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            listOf(0xFFFFFFFF, 0xFF0A0A0C, 0xFFD4AF37, 0xFF2E86DE).map { it.toInt() }.forEach { col ->
+                                val sel = recipe.outlineColor == col
+                                Box(Modifier.size(36.dp).clip(CircleShape).background(Color(col)).border(if (sel) 3.dp else 1.dp, if (sel) Gold else Outline, CircleShape)
+                                    .clickable { recipe = recipe.copy(outlineColor = col) }.semantics { contentDescription = "#%06X".format(col and 0xFFFFFF) })
                             }
                         }
+                        Text("${stringResource(R.string.outline_width)}: ${"%.1f".format(recipe.outlinePercent)} %")
+                        Slider(recipe.outlinePercent.toFloat(), { recipe = recipe.copy(outlinePercent = (Math.round(it * 10) / 10.0)) }, valueRange = 0.4f..4f, colors = SliderDefaults.colors(thumbColor = Gold, activeTrackColor = Gold))
                     }
+                    OutlinedTextField(recipe.note, { recipe = recipe.copy(note = it.take(200)) }, label = { Text(stringResource(R.string.draft_note)) }, modifier = Modifier.fillMaxWidth())
+                    GoldButton(stringResource(R.string.generate_draft), Modifier.fillMaxWidth(), enabled = c.references.isNotEmpty() && !busy) { run { graph.characters.generateDraft(c.id, recipe) } }
+                    if (c.references.isEmpty()) Text(stringResource(R.string.add_reference_first), color = GoldLight, style = MaterialTheme.typography.bodyMedium)
                 }
-                Text(stringResource(R.string.add_reference_as), color = Muted)
-                ChoiceChips(ReferenceView.entries, uploadView, { viewLabel(it) }) { uploadView = it }
-                QuietButton(stringResource(R.string.upload_from_gallery), Modifier.fillMaxWidth(), enabled = !busy) { replaceRef = null; pick.launch(imageOnly) }
-                Text(stringResource(R.string.originals_kept), color = Muted, style = MaterialTheme.typography.bodyMedium)
-            }
 
-            // 2 · Create a draft
-            SectionCard("2 · " + stringResource(R.string.create_draft)) {
-                Text(stringResource(R.string.draft_honesty), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                ChoiceChips(DraftStyle.entries, recipe.style, { stringResource(when (it) { DraftStyle.ORIGINAL -> R.string.style_original; DraftStyle.CUTOUT -> R.string.style_cutout; DraftStyle.STICKER -> R.string.style_sticker }) }) { recipe = recipe.copy(style = it) }
-                Text(stringResource(when (recipe.style) { DraftStyle.ORIGINAL -> R.string.style_original_explain; DraftStyle.CUTOUT -> R.string.style_cutout_explain; DraftStyle.STICKER -> R.string.style_sticker_explain }), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                if (recipe.style != DraftStyle.ORIGINAL) {
-                    Text("${stringResource(R.string.background_tolerance)}: ${recipe.tolerance}")
-                    Slider(recipe.tolerance.toFloat(), { recipe = recipe.copy(tolerance = Math.round(it)) }, valueRange = 8f..90f, colors = SliderDefaults.colors(thumbColor = Gold, activeTrackColor = Gold))
-                }
-                if (recipe.style == DraftStyle.STICKER) {
-                    Text(stringResource(R.string.outline_color), color = Muted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        listOf(0xFFFFFFFF, 0xFF0A0A0C, 0xFFD4AF37, 0xFF2E86DE).map { it.toInt() }.forEach { col ->
-                            val sel = recipe.outlineColor == col
-                            Box(Modifier.size(36.dp).clip(CircleShape).background(Color(col)).border(if (sel) 3.dp else 1.dp, if (sel) Gold else Outline, CircleShape)
-                                .clickable { recipe = recipe.copy(outlineColor = col) }.semantics { contentDescription = "#%06X".format(col and 0xFFFFFF) })
-                        }
-                    }
-                    Text("${stringResource(R.string.outline_width)}: ${"%.1f".format(recipe.outlinePercent)} %")
-                    Slider(recipe.outlinePercent.toFloat(), { recipe = recipe.copy(outlinePercent = (Math.round(it * 10) / 10.0)) }, valueRange = 0.4f..4f, colors = SliderDefaults.colors(thumbColor = Gold, activeTrackColor = Gold))
-                }
-                OutlinedTextField(recipe.note, { recipe = recipe.copy(note = it.take(200)) }, label = { Text(stringResource(R.string.draft_note)) }, modifier = Modifier.fillMaxWidth())
-                GoldButton(stringResource(R.string.generate_draft), Modifier.fillMaxWidth(), enabled = c.references.isNotEmpty() && !busy) { run { graph.characters.generateDraft(c.id, recipe) } }
-                if (c.references.isEmpty()) Text(stringResource(R.string.add_reference_first), color = GoldLight, style = MaterialTheme.typography.bodyMedium)
-            }
-
-            // 3 · Drafts (compare, approve, delete)
-            if (c.drafts.isNotEmpty()) SectionCard("3 · " + stringResource(R.string.drafts)) {
-                if (compare.size == 2) {
-                    Text(stringResource(R.string.comparison), style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                        compare.mapNotNull { did -> c.drafts.firstOrNull { it.id == did } }.forEach { d ->
-                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                d.images.firstOrNull()?.let { CharImage(graph, c, it.file, 150.dp, recipeLabel(d.recipe)) }
-                                Text(recipeLabel(d.recipe), style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                    }
-                } else Text(stringResource(R.string.compare_hint), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                c.drafts.reversed().forEach { d ->
-                    HorizontalDivider(color = Outline)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(d.id in compare, { on -> compare = if (on) (compare + d.id).toList().takeLast(2).toSet() else compare - d.id }, colors = CheckboxDefaults.colors(checkedColor = Gold))
-                        Column(Modifier.weight(1f)) {
-                            Text(recipeLabel(d.recipe), style = MaterialTheme.typography.titleMedium)
-                            Text(formatDate(d.createdAt) + if (d.recipe.note.isNotBlank()) " · ${d.recipe.note}" else "", color = Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                        d.images.forEach { img -> Column(horizontalAlignment = Alignment.CenterHorizontally) { CharImage(graph, c, img.file, 110.dp, viewLabel(img.view)); Text(viewLabel(img.view), color = Muted, style = MaterialTheme.typography.labelSmall) } }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                        GoldButton(stringResource(R.string.approve_this_version), enabled = !busy) { confirmApprove = d }
-                        TextButton({ compare = compare - d.id; run { graph.characters.deleteDraft(c.id, d.id) } }, enabled = !busy) { Text(stringResource(R.string.delete_draft), color = Danger) }
-                    }
-                }
-            }
-
-            // 4 · Approved versions
-            if (c.versions.isNotEmpty()) SectionCard("4 · " + stringResource(R.string.approved_versions)) {
-                c.versions.reversed().forEach { v ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                        v.images.firstOrNull()?.let { CharImage(graph, c, it.file, 72.dp, stringResource(R.string.version_n, v.version)) }
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.version_n, v.version) + " · " + recipeLabel(v.recipe), style = MaterialTheme.typography.titleMedium)
-                            Text(formatDate(v.approvedAt), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                        }
-                        if (v.version == c.activeVersion) StatusChip(stringResource(R.string.in_use), Ok)
-                    }
-                    if (v.version != c.activeVersion) Row {
-                        TextButton({ run { graph.characters.restoreVersion(c.id, v.version) } }) { Text(stringResource(R.string.use_this_version), color = Gold) }
-                        TextButton({ run { graph.characters.deleteVersion(c.id, v.version) } }) { Text(stringResource(R.string.delete), color = Danger) }
-                    }
-                }
-                Text(stringResource(R.string.versions_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
-            }
-
-            // 3D: two separate workflows. A builds a model from pictures on the phone; B imports a model file.
-            c.model?.let { m ->
-                SectionCard(stringResource(R.string.current_model)) {
-                    Box(Modifier.testTag("current_model_origin")) { KeyValue(stringResource(R.string.model_origin), stringResource(if (m.origin == ModelOrigin.GENERATED) R.string.origin_GENERATED else R.string.origin_IMPORTED)) }
-                    if (m.origin == ModelOrigin.IMPORTED) KeyValue(stringResource(R.string.file), m.sourceName)
-                    KeyValue(stringResource(R.string.format), m.info.format.name)
-                    KeyValue(stringResource(R.string.meshes_materials), "${m.info.meshes} / ${m.info.materials}")
-                    KeyValue(stringResource(R.string.rigged), stringResource(if (m.info.hasSkin) R.string.yes else R.string.no))
-                    if (m.origin == ModelOrigin.IMPORTED) KeyValue(stringResource(R.string.animations), m.info.animations.toString())
-                    m.report?.let { r -> Text(stringResource(R.string.triangles_n, r.triangles), color = Muted, style = MaterialTheme.typography.bodyMedium) }
-                    GoldButton(stringResource(R.string.open_3d_viewer), Modifier.fillMaxWidth()) { open3d(c.id, null) }
-                    TextButton({ run { graph.characters.removeModel(c.id) } }, enabled = !busy) { Text(stringResource(R.string.remove_model), color = Danger) }
-                }
-            }
-            Text(stringResource(R.string.model_3d_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
-
-            SectionCard(stringResource(R.string.model_from_images_title), modifier = Modifier.testTag("section_3d_from_images")) {
-                Text(stringResource(R.string.model_from_images_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    QuietButton(stringResource(R.string.upload_turnaround_sheet), Modifier.weight(1f), enabled = !busy) { pickTarget = "sheet"; pickModelImage.launch(imageOnly) }
-                    QuietButton(stringResource(R.string.add_single_view), Modifier.weight(1f), enabled = !busy) { pickTarget = "single"; pickModelImage.launch(imageOnly) }
-                }
-                if (pickTarget == null || pickTarget == "single") ChoiceChips(listOf(TurnaroundView.FRONT, TurnaroundView.SIDE, TurnaroundView.BACK), singleView, { turnaroundLabel(it) }) { singleView = it }
-                c.modelInputs.forEach { inp ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                        CharImage(graph, c, inp.file, 72.dp, turnaroundLabel(inp.view))
-                        Column(Modifier.weight(1f)) {
-                            var menu by remember { mutableStateOf(false) }
-                            Box {
-                                TextButton({ menu = true }, enabled = !busy) { Text(turnaroundLabel(inp.view), color = if (inp.view == TurnaroundView.UNUSED) Muted else Gold); Icon(Icons.Filled.ArrowDropDown, null, tint = Gold) }
-                                DropdownMenu(menu, { menu = false }) {
-                                    TurnaroundView.entries.forEach { v -> DropdownMenuItem(text = { Text(turnaroundLabel(v)) }, onClick = { menu = false; run { graph.characters.setModelInputView(c.id, inp.id, v) } }) }
+                // 3 · Drafts (compare, approve, delete)
+                if (c.drafts.isNotEmpty()) SectionCard("3 · " + stringResource(R.string.drafts)) {
+                    if (compare.size == 2) {
+                        Text(stringResource(R.string.comparison), style = MaterialTheme.typography.titleMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                            compare.mapNotNull { did -> c.drafts.firstOrNull { it.id == did } }.forEach { d ->
+                                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    d.images.firstOrNull()?.let { CharImage(graph, c, it.file, 150.dp, recipeLabel(d.recipe)) }
+                                    Text(recipeLabel(d.recipe), style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
-                            Text("${inp.width}×${inp.height} · ${inp.sourceName}", color = Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton({ run { graph.characters.removeModelInput(c.id, inp.id) } }, enabled = !busy) { Icon(Icons.Filled.Delete, stringResource(R.string.delete), tint = Danger) }
+                    } else Text(stringResource(R.string.compare_hint), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    c.drafts.reversed().forEach { d ->
+                        HorizontalDivider(color = Outline)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(d.id in compare, { on -> compare = if (on) (compare + d.id).toList().takeLast(2).toSet() else compare - d.id }, colors = CheckboxDefaults.colors(checkedColor = Gold))
+                            Column(Modifier.weight(1f)) {
+                                Text(recipeLabel(d.recipe), style = MaterialTheme.typography.titleMedium)
+                                Text(formatDate(d.createdAt) + if (d.recipe.note.isNotBlank()) " · ${d.recipe.note}" else "", color = Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                            d.images.forEach { img -> Column(horizontalAlignment = Alignment.CenterHorizontally) { CharImage(graph, c, img.file, 110.dp, viewLabel(img.view)); Text(viewLabel(img.view), color = Muted, style = MaterialTheme.typography.labelSmall) } }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                            GoldButton(stringResource(R.string.approve_this_version), enabled = !busy) { confirmApprove = d }
+                            TextButton({ compare = compare - d.id; run { graph.characters.deleteDraft(c.id, d.id) } }, enabled = !busy) { Text(stringResource(R.string.delete_draft), color = Danger) }
+                        }
                     }
                 }
-                if (c.modelInputs.any { it.view == TurnaroundView.SIDE }) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(sideFacesRight, { sideFacesRight = it }, colors = SwitchDefaults.colors(checkedThumbColor = OnAccent, checkedTrackColor = Gold))
-                    Spacer(Modifier.width(Space.s)); Text(stringResource(R.string.side_faces_right), style = MaterialTheme.typography.bodyMedium)
+
+                // 4 · Approved versions
+                if (c.versions.isNotEmpty()) SectionCard("4 · " + stringResource(R.string.approved_versions)) {
+                    c.versions.reversed().forEach { v ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                            v.images.firstOrNull()?.let { CharImage(graph, c, it.file, 72.dp, stringResource(R.string.version_n, v.version)) }
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.version_n, v.version) + " · " + recipeLabel(v.recipe), style = MaterialTheme.typography.titleMedium)
+                                Text(formatDate(v.approvedAt), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (v.version == c.activeVersion) StatusChip(stringResource(R.string.in_use), Ok)
+                        }
+                        if (v.version != c.activeVersion) Row {
+                            TextButton({ run { graph.characters.restoreVersion(c.id, v.version) } }) { Text(stringResource(R.string.use_this_version), color = Gold) }
+                            TextButton({ run { graph.characters.deleteVersion(c.id, v.version) } }) { Text(stringResource(R.string.delete), color = Danger) }
+                        }
+                    }
+                    Text(stringResource(R.string.versions_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
                 }
-                GoldButton(stringResource(R.string.generate_3d_model), Modifier.fillMaxWidth().testTag("generate_3d"), enabled = !busy && c.modelInputs.any { it.view == TurnaroundView.FRONT }) {
-                    run { graph.characters.generateModelDraft(c.id, sideFacesRight) }
+            }
+            val threeDSections: @Composable () -> Unit = {
+                // 3D: two separate workflows. A builds a model from pictures on the phone; B imports a model file.
+                c.model?.let { m ->
+                    SectionCard(stringResource(R.string.current_model)) {
+                        Box(Modifier.testTag("current_model_origin")) { KeyValue(stringResource(R.string.model_origin), stringResource(if (m.origin == ModelOrigin.GENERATED) R.string.origin_GENERATED else R.string.origin_IMPORTED)) }
+                        if (m.origin == ModelOrigin.IMPORTED) KeyValue(stringResource(R.string.file), m.sourceName)
+                        KeyValue(stringResource(R.string.format), m.info.format.name)
+                        KeyValue(stringResource(R.string.meshes_materials), "${m.info.meshes} / ${m.info.materials}")
+                        KeyValue(stringResource(R.string.rigged), stringResource(if (m.info.hasSkin) R.string.yes else R.string.no))
+                        if (m.origin == ModelOrigin.IMPORTED) KeyValue(stringResource(R.string.animations), m.info.animations.toString())
+                        m.report?.let { r -> Text(stringResource(R.string.triangles_n, r.triangles), color = Muted, style = MaterialTheme.typography.bodyMedium) }
+                        GoldButton(stringResource(R.string.open_3d_viewer), Modifier.fillMaxWidth()) { open3d(c.id, null) }
+                        TextButton({ run { graph.characters.removeModel(c.id) } }, enabled = !busy) { Text(stringResource(R.string.remove_model), color = Danger) }
+                    }
                 }
-                if (c.modelInputs.none { it.view == TurnaroundView.FRONT }) Text(stringResource(R.string.cerr_no_front_view), color = GoldLight, style = MaterialTheme.typography.bodyMedium)
-                Text(stringResource(R.string.model_from_images_limits), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                if (c.modelDrafts.isNotEmpty()) {
-                    HorizontalDivider(color = Outline)
-                    Text(stringResource(R.string.model_drafts_title), style = MaterialTheme.typography.titleMedium)
-                    Text(stringResource(R.string.model_drafts_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                    c.modelDrafts.reversed().forEach { d ->
-                        Column(Modifier.fillMaxWidth().testTag("model_draft"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(formatDate(d.createdAt) + " · " + stringResource(if (d.report.method == "silhouette_hull") R.string.method_silhouette_hull else R.string.method_front_inflation), style = MaterialTheme.typography.bodyMedium)
-                            Text(stringResource(R.string.triangles_n, d.report.triangles) + " · %.1f MB".format(d.bytes / 1_048_576.0), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                            d.report.warnings.forEach { w -> warningRes(w)?.let { Text("• " + stringResource(it), color = GoldLight, style = MaterialTheme.typography.bodyMedium) } }
-                            Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                                GoldButton(stringResource(R.string.preview_3d), Modifier.testTag("preview_model_draft"), enabled = !busy) { open3d(c.id, d.id) }
-                                TextButton({ confirmUseDraft = d }, enabled = !busy) { Text(stringResource(R.string.use_this_model), color = Gold) }
-                                TextButton({ run { graph.characters.deleteModelDraft(c.id, d.id) } }, enabled = !busy) { Text(stringResource(R.string.delete), color = Danger) }
+                Text(stringResource(R.string.model_3d_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
+
+                SectionCard(stringResource(R.string.model_from_images_title), modifier = Modifier.testTag("section_3d_from_images")) {
+                    Text(stringResource(R.string.model_from_images_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        QuietButton(stringResource(R.string.upload_turnaround_sheet), Modifier.weight(1f), enabled = !busy) { pickTarget = "sheet"; pickModelImage.launch(imageOnly) }
+                        QuietButton(stringResource(R.string.add_single_view), Modifier.weight(1f), enabled = !busy) { pickTarget = "single"; pickModelImage.launch(imageOnly) }
+                    }
+                    if (pickTarget == null || pickTarget == "single") ChoiceChips(listOf(TurnaroundView.FRONT, TurnaroundView.SIDE, TurnaroundView.BACK), singleView, { turnaroundLabel(it) }) { singleView = it }
+                    c.modelInputs.forEach { inp ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                            CharImage(graph, c, inp.file, 72.dp, turnaroundLabel(inp.view))
+                            Column(Modifier.weight(1f)) {
+                                var menu by remember { mutableStateOf(false) }
+                                Box {
+                                    TextButton({ menu = true }, enabled = !busy) { Text(turnaroundLabel(inp.view), color = if (inp.view == TurnaroundView.UNUSED) Muted else Gold); Icon(Icons.Filled.ArrowDropDown, null, tint = Gold) }
+                                    DropdownMenu(menu, { menu = false }) {
+                                        TurnaroundView.entries.forEach { v -> DropdownMenuItem(text = { Text(turnaroundLabel(v)) }, onClick = { menu = false; run { graph.characters.setModelInputView(c.id, inp.id, v) } }) }
+                                    }
+                                }
+                                Text("${inp.width}×${inp.height} · ${inp.sourceName}", color = Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton({ run { graph.characters.removeModelInput(c.id, inp.id) } }, enabled = !busy) { Icon(Icons.Filled.Delete, stringResource(R.string.delete), tint = Danger) }
+                        }
+                    }
+                    if (c.modelInputs.any { it.view == TurnaroundView.SIDE }) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(sideFacesRight, { sideFacesRight = it }, colors = SwitchDefaults.colors(checkedThumbColor = OnAccent, checkedTrackColor = Gold))
+                        Spacer(Modifier.width(Space.s)); Text(stringResource(R.string.side_faces_right), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    GoldButton(stringResource(R.string.generate_3d_model), Modifier.fillMaxWidth().bringIntoViewRequester(generateInView).testTag("generate_3d"), enabled = !busy && c.modelInputs.any { it.view == TurnaroundView.FRONT }) {
+                        run { graph.characters.generateModelDraft(c.id, sideFacesRight) }
+                    }
+                    if (c.modelInputs.none { it.view == TurnaroundView.FRONT }) Text(stringResource(R.string.cerr_no_front_view), color = GoldLight, style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.model_from_images_limits), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    if (c.modelDrafts.isNotEmpty()) {
+                        HorizontalDivider(color = Outline)
+                        Text(stringResource(R.string.model_drafts_title), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.model_drafts_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                        c.modelDrafts.reversed().forEach { d ->
+                            Column(Modifier.fillMaxWidth().testTag("model_draft"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(formatDate(d.createdAt) + " · " + stringResource(if (d.report.method == "silhouette_hull") R.string.method_silhouette_hull else R.string.method_front_inflation), style = MaterialTheme.typography.bodyMedium)
+                                Text(stringResource(R.string.triangles_n, d.report.triangles) + " · %.1f MB".format(d.bytes / 1_048_576.0), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                                d.report.warnings.forEach { w -> warningRes(w)?.let { Text("• " + stringResource(it), color = GoldLight, style = MaterialTheme.typography.bodyMedium) } }
+                                Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                                    GoldButton(stringResource(R.string.preview_3d), Modifier.testTag("preview_model_draft"), enabled = !busy) { open3d(c.id, d.id) }
+                                    TextButton({ confirmUseDraft = d }, enabled = !busy) { Text(stringResource(R.string.use_this_model), color = Gold) }
+                                    TextButton({ run { graph.characters.deleteModelDraft(c.id, d.id) } }, enabled = !busy) { Text(stringResource(R.string.delete), color = Danger) }
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            SectionCard(stringResource(R.string.model_import_title)) {
-                Text(stringResource(R.string.model_import_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                QuietButton(stringResource(if (c.model != null) R.string.replace_model else R.string.import_3d_model), Modifier.fillMaxWidth(), enabled = !busy) { importModel.launch(MODEL_MIME_TYPES) }
+                SectionCard(stringResource(R.string.model_import_title)) {
+                    Text(stringResource(R.string.model_import_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    QuietButton(stringResource(if (c.model != null) R.string.replace_model else R.string.import_3d_model), Modifier.fillMaxWidth(), enabled = !busy) { importModel.launch(MODEL_MIME_TYPES) }
+                }
             }
+            if (c.kind == CharacterKind.THREE_D) { threeDSections(); twoDSections() } else { twoDSections(); threeDSections() }
 
             OutlinedButton({ confirmDelete = true }, Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)) { Text(stringResource(R.string.delete_character)) }
             Text(stringResource(R.string.character_privacy), color = Muted, style = MaterialTheme.typography.bodyMedium)
