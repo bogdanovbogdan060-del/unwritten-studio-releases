@@ -100,33 +100,30 @@ internal object StudioLook {
         }
     }
 
-    /** Studio environment: brighter above, a neutral horizon, darker below. Smooth, so every mip level can share it. */
+    /** Studio environment: brighter above, a neutral horizon, darker below. */
     private fun radiance(y: Float): Float = if (y >= 0f) HORIZON + (TOP - HORIZON) * y else HORIZON + (HORIZON - FLOOR) * y
 
     /**
-     * The environment as an 8-bit cubemap: its values stay below 1, so no HDR format is needed, and bytes are
-     * uploaded as they are. (Float data for a half-float texture is converted by Filament on some drivers, which
-     * then fails its own buffer-size check and aborts, as seen on the ANGLE/SwiftShader emulator.)
+     * The environment as a single-level 8-bit cubemap. Its values stay below 1, so no HDR format is needed. It is a
+     * smooth gradient that looks the same at every blur level, so one level serves every roughness. (Uploading mip
+     * levels with a 6-face setImage made Filament 1.56 abort with a buffer-size precondition on the ANGLE emulator,
+     * while level 0 uploaded correctly.)
      */
     private fun gradientCubemap(engine: Engine): Texture {
-        val size = 32
-        val levels = 6 // 32, 16, 8, 4, 2, 1
-        val tex = Texture.Builder().width(size).height(size).levels(levels)
+        val s = 32
+        val tex = Texture.Builder().width(s).height(s).levels(1)
             .sampler(Texture.Sampler.SAMPLER_CUBEMAP).format(Texture.InternalFormat.RGBA8).build(engine)
-        for (level in 0 until levels) {
-            val s = size shr level
-            val buf = ByteBuffer.allocateDirect(s * s * 6 * 4)
-            for (face in 0 until 6) for (y in 0 until s) for (x in 0 until s) {
-                // texel centre in [-1, 1]; face order +x, -x, +y, -y, +z, -z (OpenGL cubemap convention)
-                val u = 2f * (x + 0.5f) / s - 1f; val v = 2f * (y + 0.5f) / s - 1f
-                val dirY = when (face) { 0, 1 -> -v; 2 -> 1f; 3 -> -1f; else -> -v }
-                val len = kotlin.math.sqrt(u * u + v * v + 1f)
-                val b = (radiance(dirY / len) * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()
-                buf.put(b); buf.put(b); buf.put(b); buf.put(255.toByte())
-            }
-            buf.flip()
-            tex.setImage(engine, level, 0, 0, 0, s, s, 6, Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.UBYTE))
+        val buf = ByteBuffer.allocateDirect(s * s * 6 * 4)
+        for (face in 0 until 6) for (y in 0 until s) for (x in 0 until s) {
+            // texel centre in [-1, 1]; face order +x, -x, +y, -y, +z, -z (OpenGL cubemap convention)
+            val u = 2f * (x + 0.5f) / s - 1f; val v = 2f * (y + 0.5f) / s - 1f
+            val dirY = when (face) { 0, 1 -> -v; 2 -> 1f; 3 -> -1f; else -> -v }
+            val len = kotlin.math.sqrt(u * u + v * v + 1f)
+            val b = (radiance(dirY / len) * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()
+            buf.put(b); buf.put(b); buf.put(b); buf.put(255.toByte())
         }
+        buf.flip()
+        tex.setImage(engine, 0, 0, 0, 0, s, s, 6, Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.UBYTE))
         return tex
     }
 }
