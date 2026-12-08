@@ -70,6 +70,58 @@ class CharacterDeviceTest {
         assertEquals(listOf(1), chars.library.require(c.id).versions.map { it.version })
     }
 
+    /** Phase B on Android: colour-managed decoding, drafts from the full-size original, refined edges, package export. */
+    @Test fun fullQualityDraftsColourManagedDecodeAndPackage() = runBlocking {
+        // A Display P3 picture of an sRGB colour decodes back to that sRGB colour.
+        val p3 = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3)
+        val srgb = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
+        val want = intArrayOf(200, 60, 40)
+        val inP3 = android.graphics.ColorSpace.connect(srgb, p3).transform(want[0] / 255f, want[1] / 255f, want[2] / 255f)
+        val pb = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888, true, p3)
+        pb.eraseColor(Color.pack(inP3[0], inP3[1], inP3[2], 1f, p3))
+        val p3File = File(root, "p3.png"); p3File.outputStream().use { pb.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(p3File.absolutePath, bounds)
+        assertEquals("the test file carries its P3 profile", p3, bounds.outColorSpace)
+        val dec = studio.unwritten.app.render.HighQualityDecode.read(p3File, 4096)!!
+        val c0 = dec.argb[100 * 200 + 100]
+        for ((k, s) in intArrayOf(16, 8, 0).withIndex()) assertTrue("channel $k: ${c0 shr s and 255} vs ${want[k]}", kotlin.math.abs((c0 shr s and 255) - want[k]) <= 3)
+
+        // Drafts are made from the full-size original (not the 1600 px working copy), reduced to the library limit.
+        val lib = CharacterLibrary(File(root, "hq"), AndroidImageProcessor(), AndroidPixelIO(), draftMax = 2048)
+        val big = Bitmap.createBitmap(2400, 3600, Bitmap.Config.ARGB_8888)
+        val cv = Canvas(big); cv.drawColor(Color.rgb(42, 111, 219))
+        val paint = Paint().apply { color = Color.rgb(216, 27, 140); isAntiAlias = true }
+        cv.drawCircle(1200f, 1400f, 700f, paint); cv.drawRect(700f, 1900f, 1700f, 3400f, paint)
+        val bigFile = File(root, "big.png"); bigFile.outputStream().use { big.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val originalBytes = bigFile.readBytes()
+        var c = lib.create("HQ", CharacterKind.TWO_D)
+        c = bigFile.inputStream().use { lib.addReference(c.id, it, "big.png", ReferenceView.PRIMARY) }
+        assertEquals(1600, c.references.single().height)
+        c = lib.generateDraft(c.id, DraftRecipe(DraftStyle.ORIGINAL))
+        val img = c.drafts.single().images.single()
+        assertEquals(2048, img.height)
+        assertEquals(ImageSource(true, 2400, 3600, null), img.source)
+        c = lib.generateDraft(c.id, DraftRecipe(DraftStyle.CUTOUT))
+        val cut = c.drafts.last().images.single()
+        assertEquals(DraftRecipe.CURRENT_ENGINE, c.drafts.last().recipe.engine)
+        assertTrue("cut out", cut.hasAlpha && cut.source!!.cutout!!.removedPercent > 30)
+        val cutPx = AndroidPixelIO().read(lib.file(c, cut.file), 4096)!!
+        // edge pixels carry no blue from the old backdrop
+        val edge = cutPx.argb.filter { (it ushr 24) in 20..235 }
+        assertTrue("soft edge pixels exist (${edge.size})", edge.size > 200)
+        assertTrue("edges keep the figure colour", edge.count { (it and 255) > 140 + 40 } < edge.size / 20)
+        assertArrayEquals("the original upload is unchanged", originalBytes, File(lib.dir(c.id), c.references.single().originalFile).readBytes())
+
+        // Package export (through a file here; the app writes to a document the user picks).
+        c = lib.approve(c.id, c.drafts.last().id)
+        val zip = File(root, "pkg.zip")
+        zip.outputStream().use { CharacterPackage.write(lib, c, it) }
+        val check = zip.inputStream().use { CharacterPackage.verify(it) }
+        assertTrue(check.problems.toString(), check.ok)
+        assertTrue(check.manifest!!.entries.any { it.path == c.references.single().originalFile && it.bytes == originalBytes.size.toLong() })
+    }
+
     /** Phase A on Android: locking keeps every existing file, copies the identity byte for byte and protects it. */
     @Test fun identityLockKeepsTheApprovedCharacterUnchanged() = runBlocking {
         val c = chars.create("Identity", CharacterKind.TWO_D, null)

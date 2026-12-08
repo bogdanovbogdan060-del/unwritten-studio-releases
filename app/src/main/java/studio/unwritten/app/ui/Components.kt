@@ -231,7 +231,7 @@ private val characterErrorRes: Map<String, Int> = mapOf(
     "view_empty" to R.string.cerr_view_empty, "empty_mesh" to R.string.cerr_empty_mesh, "generated_invalid" to R.string.cerr_generated_invalid,
     "identity_locked" to R.string.cerr_identity_locked, "identity_not_locked" to R.string.cerr_identity_not_locked,
     "identity_needs_approved" to R.string.cerr_identity_needs_approved, "identity_damaged" to R.string.cerr_identity_damaged,
-    "identity_invalid" to R.string.cerr_identity_invalid,
+    "identity_invalid" to R.string.cerr_identity_invalid, "package_check_failed" to R.string.cerr_package_check_failed,
 )
 
 /** The text shown for an error, in the interface language where the error has a known code. */

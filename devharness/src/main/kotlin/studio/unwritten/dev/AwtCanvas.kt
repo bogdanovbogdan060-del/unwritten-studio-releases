@@ -130,6 +130,14 @@ class AwtCanvas(private val target: BufferedImage) : Canvas2D {
     }
     override fun createImage(width: Int, height: Int, argb: IntArray): Image = AwtImage(BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB).apply { setRGB(0, 0, width, height, argb, 0, width) })
     override fun loadImage(path: String): Image? = File(path).takeIf { it.exists() }?.let { ImageIO.read(it) }?.let { AwtImage(it) }
+    override fun loadImage(path: String, maxWidth: Int, maxHeight: Int): Image? {
+        val img = File(path).takeIf { it.exists() }?.let { ImageIO.read(it) } ?: return null
+        val k = minOf(1.0, maxWidth.toDouble() / img.width, maxHeight.toDouble() / img.height)
+        if (k >= 1.0) return AwtImage(img)
+        val src = studio.unwritten.core.character.Pixels(img.width, img.height, img.getRGB(0, 0, img.width, img.height, null, 0, img.width))
+        val p = studio.unwritten.core.character.Resample.downscale(src, kotlin.math.ceil(maxOf(img.width, img.height) * k).toInt())
+        return createImage(p.width, p.height, p.argb)
+    }
 
     fun dispose() { while (stack.isNotEmpty()) restore(); g.dispose() }
 }

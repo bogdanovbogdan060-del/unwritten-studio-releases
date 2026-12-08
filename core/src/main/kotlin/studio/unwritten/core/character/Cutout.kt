@@ -43,9 +43,68 @@ data class DraftRecipe(
     val outlinePercent: Double = 1.2,
     /** User's note for this draft (shown in the comparison; not interpreted by a model). */
     val note: String = "",
+    /**
+     * Also remove backdrop-coloured areas the character encloses (for example between an arm and the body).
+     * Off by default: such areas can be part of the character (eyes, teeth, a white shirt on a white backdrop).
+     */
+    val removeEnclosed: Boolean = false,
+    /**
+     * Processing engine. 1: the original cut-out (one-pixel ramp), kept so older drafts stay reproducible.
+     * 2: refined edges (estimated coverage with the backdrop colour removed from edge pixels). New drafts use
+     * [CURRENT_ENGINE]; records written before engine 2 load as 1.
+     */
+    val engine: Int = 1,
+) {
+    companion object { const val CURRENT_ENGINE = 2 }
+}
+
+/** What background removal did to one image, with warnings worth showing before approval. */
+@Serializable
+data class CutoutReport(
+    /** The backdrop colour that was removed (opaque ARGB), 0 if none. */
+    val backdrop: Int = 0,
+    val removedPercent: Double = 0.0,
+    /** Backdrop-coloured area enclosed by the character (removed only with [DraftRecipe.removeEnclosed]). */
+    val enclosedPercent: Double = 0.0,
+    /** Edge pixels given partial transparency. */
+    val softEdgePixels: Int = 0,
+    val warnings: List<CutoutWarning> = emptyList(),
 )
 
+@Serializable
+enum class CutoutWarning {
+    /** The image already had transparency; it was kept as it is. */
+    ALREADY_TRANSPARENT,
+    /** Almost nothing matched the border colour: the image probably has no plain backdrop. */
+    NO_BACKDROP_FOUND,
+    /** A very dark backdrop: dark outlines or hair may be removed along with it. */
+    DARK_BACKDROP,
+    /** Much of the outline is close to the backdrop colour, so the edge may be uneven. */
+    LOW_CONTRAST_EDGES,
+    /** Backdrop-coloured areas enclosed by the character were kept (they may need removing). */
+    ENCLOSED_BACKDROP_KEPT,
+    /** Enclosed backdrop-coloured areas were removed: check that no part of the character was removed. */
+    ENCLOSED_BACKDROP_REMOVED,
+    /** The character touches the image edge, so it is probably cropped. */
+    TOUCHES_EDGE,
+}
+
+/** Processed pixels and what was done. */
+class CutoutResult(val pixels: Pixels, val report: CutoutReport?)
+
 object Cutout {
+    /** Processes with the recipe's engine and reports what background removal did (null for [DraftStyle.ORIGINAL]). */
+    fun processWithReport(src: Pixels, recipe: DraftRecipe): CutoutResult {
+        if (recipe.engine < 2 || recipe.style == DraftStyle.ORIGINAL) return CutoutResult(process(src, recipe), null)
+        val cut = refined(src, recipe.tolerance, recipe.removeEnclosed)
+        val trimmed = trim(cut.pixels, opaqueTrim = true)
+        val p = if (recipe.style == DraftStyle.STICKER)
+            outline(trimmed, max(2, (max(trimmed.width, trimmed.height) * recipe.outlinePercent / 100.0).roundToInt()), recipe.outlineColor)
+        else trimmed
+        return CutoutResult(p, cut.report)
+    }
+
+    /** Engine-1 processing (kept unchanged so earlier drafts stay reproducible). */
     fun process(src: Pixels, recipe: DraftRecipe): Pixels = when (recipe.style) {
         DraftStyle.ORIGINAL -> trim(src, opaqueTrim = false)
         DraftStyle.CUTOUT -> trim(removeBackground(src, recipe.tolerance), opaqueTrim = true)
@@ -106,6 +165,115 @@ object Cutout {
             }
         }
         return Pixels(w, h, out)
+    }
+
+    private fun luminance(c: Int) = 0.2126 * (c shr 16 and 255) + 0.7152 * (c shr 8 and 255) + 0.0722 * (c and 255)
+
+    /**
+     * Engine-2 background removal.
+     *
+     * Like [removeBackground], only the backdrop reachable from the image border is removed (plus, if asked,
+     * enclosed backdrop-coloured areas of a meaningful size), and pixels inside the character are never changed.
+     * The difference is the edge: in a band of up to two pixels along the cut, each pixel's coverage is estimated
+     * from where its colour lies between the backdrop and the nearest solid character colour, and the backdrop's
+     * contribution is removed from its colour (no halo of the old background when placed on a new one). Pixels
+     * that are at least as far from the backdrop as the character colour beside them stay exactly as they were.
+     */
+    fun refined(src: Pixels, tolerance: Int, removeEnclosed: Boolean): CutoutResult {
+        val w = src.width; val h = src.height; val a = src.argb; val n = w * h
+        if (a.any { (it ushr 24) < 250 }) return CutoutResult(Pixels(w, h, a.copyOf()), CutoutReport(warnings = listOf(CutoutWarning.ALREADY_TRANSPARENT)))
+        val bg = borderColor(src)
+        // state: 0 kept, 1 removed, 2 enclosed backdrop-coloured (visited, kept)
+        val state = ByteArray(n)
+        val stack = IntArray(n); var sp = 0
+        fun near(i: Int) = dist(a[i], bg) <= tolerance
+        fun seed(i: Int) { if (state[i] == 0.toByte() && near(i)) { state[i] = 1; stack[sp++] = i } }
+        for (x in 0 until w) { seed(x); seed((h - 1) * w + x) }
+        for (y in 0 until h) { seed(y * w); seed(y * w + w - 1) }
+        while (sp > 0) {
+            val i = stack[--sp]; val x = i % w
+            if (x > 0) seed(i - 1); if (x < w - 1) seed(i + 1); if (i >= w) seed(i - w); if (i < n - w) seed(i + w)
+        }
+        // Enclosed backdrop-coloured components (not reachable from the border).
+        val minArea = max(16, n / 2000)
+        var enclosed = 0
+        fun flood(s: Int, from: Byte, to: Byte): Int {
+            var cn = 0; sp = 0; state[s] = to; stack[sp++] = s
+            while (sp > 0) {
+                val i = stack[--sp]; cn++; val x = i % w
+                fun push(j: Int) { if (state[j] == from && near(j)) { state[j] = to; stack[sp++] = j } }
+                if (x > 0) push(i - 1); if (x < w - 1) push(i + 1); if (i >= w) push(i - w); if (i < n - w) push(i + w)
+            }
+            return cn
+        }
+        for (s in 0 until n) {
+            if (state[s] != 0.toByte() || !near(s)) continue
+            val cn = flood(s, 0, 2)
+            if (cn >= minArea) { enclosed += cn; if (removeEnclosed) flood(s, 2, 1) }
+        }
+        val removed = BooleanArray(n) { state[it] == 1.toByte() }
+        // Edge band: kept pixels within two pixels of the cut, stamped from the removed pixels along it.
+        val band = BooleanArray(n)
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            if (!removed[i]) continue
+            val cut = (x > 0 && !removed[i - 1]) || (x < w - 1 && !removed[i + 1]) || (y > 0 && !removed[i - w]) || (y < h - 1 && !removed[i + w])
+            if (!cut) continue
+            for (dy in -2..2) for (dx in -2..2) {
+                val xx = x + dx; val yy = y + dy
+                if (xx in 0 until w && yy in 0 until h && !removed[yy * w + xx]) band[yy * w + xx] = true
+            }
+        }
+        val out = a.copyOf()
+        for (i in 0 until n) if (removed[i]) out[i] = 0
+        val br = bg shr 16 and 255; val bgG = bg shr 8 and 255; val bb = bg and 255
+        var soft = 0; var lowContrast = 0; var bandCount = 0
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            if (!band[i]) continue
+            bandCount++
+            // nearest solid character colour (kept, outside the band) within 4 px
+            var f = -1; var best = Int.MAX_VALUE
+            for (dy in -4..4) for (dx in -4..4) {
+                val xx = x + dx; val yy = y + dy
+                if (xx !in 0 until w || yy !in 0 until h) continue
+                val j = yy * w + xx
+                if (removed[j] || band[j]) continue
+                val d2 = dx * dx + dy * dy
+                if (d2 < best) { best = d2; f = j }
+            }
+            val c = a[i]
+            val cr = (c shr 16 and 255) - br; val cg = (c shr 8 and 255) - bgG; val cb = (c and 255) - bb
+            val fc = if (f >= 0) a[f] else c
+            val fr = (fc shr 16 and 255) - br; val fg = (fc shr 8 and 255) - bgG; val fb = (fc and 255) - bb
+            val ff = fr * fr + fg * fg + fb * fb
+            val minContrast = max(tolerance * 3 / 2, 40)
+            val alpha: Double = if (ff < minContrast * minContrast) {
+                // too little contrast to estimate coverage: the engine-1 ramp, applied only right at the cut
+                lowContrast++
+                val adjacent = (x > 0 && removed[i - 1]) || (x < w - 1 && removed[i + 1]) || (y > 0 && removed[i - w]) || (y < h - 1 && removed[i + w])
+                val d = dist(c, bg)
+                if (!adjacent || d >= tolerance * 2) 1.0 else ((d - tolerance).coerceAtLeast(0) / tolerance.toDouble()).coerceIn(96 / 255.0, 1.0)
+            } else ((cr * fr + cg * fg + cb * fb).toDouble() / ff).coerceIn(0.0, 1.0)
+            if (alpha >= 0.985) continue // solid: unchanged, byte for byte
+            soft++
+            if (alpha < 0.03) { out[i] = 0; continue }
+            fun un(ch: Int, b: Int) = ((ch - (1 - alpha) * b) / alpha).roundToInt().coerceIn(0, 255)
+            out[i] = ((alpha * 255).roundToInt() shl 24) or (un(c shr 16 and 255, br) shl 16) or (un(c shr 8 and 255, bgG) shl 8) or un(c and 255, bb)
+        }
+        var removedCount = 0; for (r in removed) if (r) removedCount++
+        var edgeKept = 0
+        for (x in 0 until w) { if (!removed[x]) edgeKept++; if (!removed[(h - 1) * w + x]) edgeKept++ }
+        for (y in 1 until h - 1) { if (!removed[y * w]) edgeKept++; if (!removed[y * w + w - 1]) edgeKept++ }
+        val warnings = buildList {
+            if (removedCount < n * 0.02) add(CutoutWarning.NO_BACKDROP_FOUND)
+            if (luminance(bg) < 50) add(CutoutWarning.DARK_BACKDROP)
+            if (bandCount > 0 && lowContrast > bandCount * 0.2) add(CutoutWarning.LOW_CONTRAST_EDGES)
+            if (enclosed >= n * 0.002) add(if (removeEnclosed) CutoutWarning.ENCLOSED_BACKDROP_REMOVED else CutoutWarning.ENCLOSED_BACKDROP_KEPT)
+            if (removedCount >= n * 0.02 && edgeKept > 2 * (w + h) * 0.01) add(CutoutWarning.TOUCHES_EDGE)
+        }
+        val pct = { k: Int -> (k * 1000.0 / n).roundToInt() / 10.0 }
+        return CutoutResult(Pixels(w, h, out), CutoutReport(bg, pct(removedCount), pct(enclosed), soft, warnings))
     }
 
     /** Crops to the visible character with 4 % padding. For opaque images without a backdrop, trims the backdrop colour. */

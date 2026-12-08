@@ -17,6 +17,7 @@ import kotlin.math.sin
 class ReferenceImagePresenter(private val images: List<PresenterImage>) : Presenter {
     init { require(images.isNotEmpty()) { "at least one reference image" } }
     private val cache = HashMap<String, Image?>()
+    private val sizes = HashMap<String, Pair<Int, Int>?>()
 
     fun pick(framing: CharacterFraming): PresenterImage {
         val wanted = when (framing) { CharacterFraming.CLOSE -> ReferenceView.PORTRAIT; CharacterFraming.FULL_BODY -> ReferenceView.FULL_BODY; else -> null }
@@ -26,7 +27,8 @@ class ReferenceImagePresenter(private val images: List<PresenterImage>) : Presen
     override fun draw(c: Canvas2D, pose: CharacterPose, expr: CharacterExpression, frame: CharacterFraming, t: Double, voice: Float, anchorX: Float, seed: Int) {
         val W = 1920f; val H = 1080f
         val ref = pick(frame)
-        val img = cache.getOrPut(ref.path) { runCatching { c.loadImage(ref.path) }.getOrNull() } ?: return
+        val full = sizes.getOrPut(ref.path) { runCatching { c.loadImage(ref.path) }.getOrNull()?.let { it.width to it.height } } ?: return
+        val img = object : Image { override val width = full.first; override val height = full.second }
         // Visible vertical region of the image (fractions from the top). Portrait views and landscape images are shown whole.
         val (top, bottom) = when {
             ref.view == ReferenceView.PORTRAIT || img.width >= img.height -> 0f to 1f
@@ -59,14 +61,21 @@ class ReferenceImagePresenter(private val images: List<PresenterImage>) : Presen
         c.drawCircle(anchorX, gy, dw * 0.75f, Paint(shader = Shader.Radial(anchorX, gy, dw * 0.75f,
             intArrayOf(Colors.withAlpha(Colors.GOLD, 0.18f + 0.22f * voice), Colors.TRANSPARENT), floatArrayOf(0f, 1f))))
         val l = anchorX - dw / 2
+        // Drawn from a copy reduced by area averaging to about the size on screen (in steps, so a shot reuses one
+        // copy): sharp and free of aliasing, where bilinear sampling of a much larger image drops detail.
+        val step = 96
+        val needH = (((dh * 1.03f).toInt() / step) + 1) * step
+        val drawn = cache.getOrPut("${ref.path}@$needH") {
+            runCatching { if (needH * 10 < img.height * 9) c.loadImage(ref.path, Int.MAX_VALUE, needH) else c.loadImage(ref.path) }.getOrNull()
+        } ?: return
         if (ref.hasAlpha) {
             if (frame == CharacterFraming.FULL_BODY) c.drawOval(anchorX - dw * 0.45f, boxBottom - 18f, anchorX + dw * 0.45f, boxBottom + 18f,
                 Paint(shader = Shader.Radial(anchorX, boxBottom, dw * 0.45f, intArrayOf(Colors.withAlpha(Colors.BLACK, 0.7f), Colors.TRANSPARENT), floatArrayOf(0f, 1f))))
-            c.save(); c.clipRect(l - 2f, boxTop, l + dw + 2f, boxBottom); c.drawImage(img, l, destTop, l + dw, destTop + dh); c.restore()
+            c.save(); c.clipRect(l - 2f, boxTop, l + dw + 2f, boxBottom); c.drawImage(drawn, l, destTop, l + dw, destTop + dh); c.restore()
         } else {
             // Opaque photo or render: shown in a framed panel so its background reads as intentional.
             c.drawRoundRect(l + 14f, boxTop + 18f, l + dw + 14f, boxBottom + 18f, 18f, Paint(color = Colors.BLACK, alpha = 0.55f))
-            c.save(); c.clipRect(l, boxTop, l + dw, boxBottom); c.drawImage(img, l, destTop, l + dw, destTop + dh); c.restore()
+            c.save(); c.clipRect(l, boxTop, l + dw, boxBottom); c.drawImage(drawn, l, destTop, l + dw, destTop + dh); c.restore()
             c.drawRoundRect(l, boxTop, l + dw, boxBottom, 18f, Paint(color = Colors.GOLD, style = PaintStyle.STROKE, strokeWidth = 4f, alpha = 0.6f + 0.4f * voice))
         }
         c.restore()

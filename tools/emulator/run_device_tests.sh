@@ -39,6 +39,8 @@ for t in wizardDuplicateAndVoiceList appLanguageAndThemeAreIndependentOfChannels
   cat "$REPORT/ui_$t.txt" >> "$REPORT/instrument_ui.txt"
 done
 set -e
+adb pull /sdcard/Android/data/$PKG/files/shots "$REPORT/shots" >/dev/null 2>&1 || echo "no screenshots"
+ls "$REPORT/shots" 2>/dev/null || true
 cat "$REPORT/instrument_device.txt" "$REPORT/instrument_ui.txt" > "$REPORT/instrument.txt"
 adb logcat -d > "$REPORT/logcat.txt" || true
 grep -E "VOICE-TEST|THREED-TEST" "$REPORT/logcat.txt" | tee "$REPORT/voice_results.txt" || true

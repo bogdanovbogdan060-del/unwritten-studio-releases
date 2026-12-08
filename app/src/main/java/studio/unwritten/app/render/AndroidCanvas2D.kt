@@ -101,6 +101,16 @@ class AndroidCanvas2D(private val canvas: Canvas, override val width: Int, overr
     }
     override fun createImage(width: Int, height: Int, argb: IntArray): Image = BitmapImage(Bitmap.createBitmap(argb, width, height, Bitmap.Config.ARGB_8888))
     override fun loadImage(path: String): Image? = File(path).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath) }?.let { BitmapImage(it) }
+    override fun loadImage(path: String, maxWidth: Int, maxHeight: Int): Image? {
+        val f = File(path).takeIf { it.exists() } ?: return null
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, o)
+        if (o.outWidth <= 0 || o.outHeight <= 0) return null
+        val k = minOf(1.0, maxWidth.toDouble() / o.outWidth, maxHeight.toDouble() / o.outHeight)
+        if (k >= 1.0) return loadImage(path)
+        val p = HighQualityDecode.read(f, kotlin.math.ceil(maxOf(o.outWidth, o.outHeight) * k).toInt()) ?: return null
+        return createImage(p.width, p.height, p.argb)
+    }
 }
 
 class AndroidRasterizer(private val fonts: Typefaces) : Rasterizer {

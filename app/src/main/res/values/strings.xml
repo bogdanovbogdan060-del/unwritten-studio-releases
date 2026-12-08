@@ -602,4 +602,19 @@
     <string name="cerr_identity_needs_approved">Одобрете версия, преди да заключите идентичността.</string>
     <string name="cerr_identity_damaged">Файл на идентичността се различава от записа си. Нищо не е променено.</string>
     <string name="cerr_identity_invalid">Проверете въведеното: имената не може да са празни.</string>
+    <string name="remove_enclosed">Премахни и затворените участъци от фона</string>
+    <string name="remove_enclosed_explain">Например между ръката и тялото. Изключено по подразбиране, защото такива участъци може да са част от персонажа (очи, зъби, бяла риза на бял фон).</string>
+    <string name="image_from_original">%1$s · от оригинала (%2$s)</string>
+    <string name="image_from_working">%1$s · от намаленото работно копие</string>
+    <string name="cw_already_transparent">Изображението вече има прозрачност; запазено е както е.</string>
+    <string name="cw_no_backdrop">Не е открит еднороден фон; почти нищо не е премахнато.</string>
+    <string name="cw_dark_backdrop">Много тъмен фон: проверете дали тъмни контури или коса не са премахнати с него.</string>
+    <string name="cw_low_contrast">Голяма част от контура е близо до цвета на фона; ръбът може да е неравен.</string>
+    <string name="cw_enclosed_kept">Затворени участъци с цвета на фона са запазени (напр. между ръката и тялото).</string>
+    <string name="cw_enclosed_removed">Затворените участъци с цвета на фона са премахнати: проверете дали не липсва част от персонажа.</string>
+    <string name="cw_touches_edge">Персонажът докосва ръба на изображението и вероятно е изрязан.</string>
+    <string name="export_package">Експортирай пакет на персонажа</string>
+    <string name="export_package_explain">Един ZIP файл с одобрените изображения, оригиналните качени файлове (непроменени), заключената идентичност и 3D модела, със SHA-256 за всеки файл. Черновите не са включени.</string>
+    <string name="package_exported">Пакетът е запазен и проверен: %1$d файла.</string>
+    <string name="cerr_package_check_failed">Пакетът не можа да бъде проверен след запис. Опитайте друго място.</string>
 </resources>

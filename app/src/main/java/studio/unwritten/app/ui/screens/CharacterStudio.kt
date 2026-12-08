@@ -145,6 +145,30 @@ internal fun CharImage(graph: AppGraph, c: LibraryCharacter, rel: String, size: 
     }
 }
 
+/** Resolution, source and background-removal warnings of one draft image. */
+@Composable
+internal fun ImageQualityNote(img: CharacterImage, prefix: String?) {
+    val src = img.source
+    val size = "${img.width}×${img.height}"
+    val line = when {
+        src == null -> size
+        src.fromOriginal -> stringResource(R.string.image_from_original, size, "${src.sourceWidth}×${src.sourceHeight}")
+        else -> stringResource(R.string.image_from_working, size)
+    }
+    Text((prefix?.let { "$it: " } ?: "") + line, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("image_quality"))
+    src?.cutout?.warnings?.forEach { w -> Text("⚠ " + stringResource(cutoutWarningRes(w)), color = GoldLight, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("cutout_warning")) }
+}
+
+private fun cutoutWarningRes(w: CutoutWarning) = when (w) {
+    CutoutWarning.ALREADY_TRANSPARENT -> R.string.cw_already_transparent
+    CutoutWarning.NO_BACKDROP_FOUND -> R.string.cw_no_backdrop
+    CutoutWarning.DARK_BACKDROP -> R.string.cw_dark_backdrop
+    CutoutWarning.LOW_CONTRAST_EDGES -> R.string.cw_low_contrast
+    CutoutWarning.ENCLOSED_BACKDROP_KEPT -> R.string.cw_enclosed_kept
+    CutoutWarning.ENCLOSED_BACKDROP_REMOVED -> R.string.cw_enclosed_removed
+    CutoutWarning.TOUCHES_EDGE -> R.string.cw_touches_edge
+}
+
 @Composable
 private fun recipeLabel(r: DraftRecipe) = stringResource(when (r.style) { DraftStyle.ORIGINAL -> R.string.style_original; DraftStyle.CUTOUT -> R.string.style_cutout; DraftStyle.STICKER -> R.string.style_sticker })
 
@@ -218,6 +242,10 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
         replaceRef = null
     }
     val importModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) run { graph.characters.importModel(c.id, uri) } }
+    val exportedMsg = stringResource(R.string.package_exported)
+    val exportPackage = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) run { val m = graph.characters.exportPackage(c.id, uri); info = exportedMsg.format(m.entries.size) }
+    }
     val pickModelImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val target = pickTarget; val v = singleView
         if (uri != null) run { if (target == "sheet") graph.characters.addModelSheet(c.id, uri) else graph.characters.addModelInput(c.id, uri, v) }
@@ -311,6 +339,13 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                         Text("${stringResource(R.string.outline_width)}: ${"%.1f".format(recipe.outlinePercent)} %")
                         Slider(recipe.outlinePercent.toFloat(), { recipe = recipe.copy(outlinePercent = (Math.round(it * 10) / 10.0)) }, valueRange = 0.4f..4f, colors = SliderDefaults.colors(thumbColor = Gold, activeTrackColor = Gold))
                     }
+                    if (recipe.style != DraftStyle.ORIGINAL) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(recipe.removeEnclosed, { recipe = recipe.copy(removeEnclosed = it) }, Modifier.testTag("remove_enclosed"), colors = SwitchDefaults.colors(checkedThumbColor = OnAccent, checkedTrackColor = Gold))
+                            Spacer(Modifier.width(Space.s)); Text(stringResource(R.string.remove_enclosed), style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Text(stringResource(R.string.remove_enclosed_explain), color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
                     OutlinedTextField(recipe.note, { recipe = recipe.copy(note = it.take(200)) }, label = { Text(stringResource(R.string.draft_note)) }, modifier = Modifier.fillMaxWidth())
                     GoldButton(stringResource(R.string.generate_draft), Modifier.fillMaxWidth(), enabled = c.references.isNotEmpty() && !busy) { run { graph.characters.generateDraft(c.id, recipe) } }
                     if (c.references.isEmpty()) Text(stringResource(R.string.add_reference_first), color = GoldLight, style = MaterialTheme.typography.bodyMedium)
@@ -342,6 +377,7 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                             d.images.forEach { img -> Column(horizontalAlignment = Alignment.CenterHorizontally) { CharImage(graph, c, img.file, 110.dp, viewLabel(img.view)); Text(viewLabel(img.view), color = Muted, style = MaterialTheme.typography.labelSmall) } }
                         }
+                        d.images.forEach { img -> ImageQualityNote(img, if (d.images.size > 1) viewLabel(img.view) else null) }
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                             GoldButton(stringResource(R.string.approve_this_version), enabled = !busy) { confirmApprove = d }
                             TextButton({ compare = compare - d.id; run { graph.characters.deleteDraft(c.id, d.id) } }, enabled = !busy) { Text(stringResource(R.string.delete_draft), color = Danger) }
@@ -372,6 +408,8 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                         if (locked != null && v.version != locked) TextButton({ confirmMakeLocked = v.version }, enabled = !busy) { Text(stringResource(R.string.identity_make_locked), color = Muted) }
                     }
                     Text(stringResource(R.string.versions_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    QuietButton(stringResource(R.string.export_package), Modifier.fillMaxWidth().testTag("export_package"), enabled = !busy) { exportPackage.launch(CharacterPackage.fileName(c)) }
+                    Text(stringResource(R.string.export_package_explain), color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
             val threeDSections: @Composable () -> Unit = {

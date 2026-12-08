@@ -39,6 +39,12 @@ class AppUiTest {
 
     private fun log(s: String) = android.util.Log.i("UI-TEST", s)
     private fun step(n: String) = log("step: $n")
+    /** Screenshot of the real screen for visual review; collected into the device test report. */
+    private fun shot(name: String) = runCatching {
+        device.waitForIdle(2000); Thread.sleep(500)
+        val dir = File(inst.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }
+        device.takeScreenshot(File(dir, "$name.png"))
+    }.onFailure { log("screenshot $name failed: $it") }
     private fun need(sel: BySelector, timeout: Long = T): UiObject2 = device.wait(Until.findObject(sel), timeout) ?: run { dump(); throw AssertionError("not found: $sel") }
     /** Scrollable containers on screen, largest first (the page before small rows of chips). */
     private fun scrollables(): List<android.view.accessibility.AccessibilityNodeInfo> {
@@ -276,6 +282,12 @@ class AppUiTest {
         step("verify")
         assertTrue("files checked", tapUntil("verify_identity") { device.hasObject(contains("identity files are unchanged")) })
         assertEquals("the version in use is unchanged", 1, graph.characters.library.require(c.id).activeVersion)
+        shot("studio_identity_locked")
+        step("draft quality")
+        val q = reveal(By.res("image_quality"))
+        assertTrue("draft made from the original: ${q.text}", q.text.contains("from the original"))
+        shot("studio_draft_quality")
+        reveal(By.res("export_package")); shot("studio_export_package")
         device.pressBack()
         step("done")
     }

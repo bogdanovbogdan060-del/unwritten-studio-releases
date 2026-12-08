@@ -602,4 +602,19 @@
     <string name="cerr_identity_needs_approved">Aprueba una versión antes de bloquear la identidad.</string>
     <string name="cerr_identity_damaged">Un archivo de la identidad no coincide con su registro. No se ha cambiado nada.</string>
     <string name="cerr_identity_invalid">Revisa lo introducido: los nombres no pueden estar vacíos.</string>
+    <string name="remove_enclosed">Quitar también las zonas de fondo encerradas</string>
+    <string name="remove_enclosed_explain">Por ejemplo, entre un brazo y el cuerpo. Desactivado por defecto, porque esas zonas pueden formar parte del personaje (ojos, dientes, una camisa blanca sobre fondo blanco).</string>
+    <string name="image_from_original">%1$s · del original (%2$s)</string>
+    <string name="image_from_working">%1$s · de la copia de trabajo reducida</string>
+    <string name="cw_already_transparent">La imagen ya tiene transparencia; se ha mantenido tal cual.</string>
+    <string name="cw_no_backdrop">No se encontró un fondo uniforme; casi no se ha quitado nada.</string>
+    <string name="cw_dark_backdrop">Fondo muy oscuro: comprueba que no se hayan quitado contornos oscuros o pelo con él.</string>
+    <string name="cw_low_contrast">Gran parte del contorno se parece al color del fondo; el borde puede quedar irregular.</string>
+    <string name="cw_enclosed_kept">Se han mantenido zonas encerradas del color del fondo (p. ej., entre un brazo y el cuerpo).</string>
+    <string name="cw_enclosed_removed">Se han quitado las zonas encerradas del color del fondo: comprueba que no falte ninguna parte del personaje.</string>
+    <string name="cw_touches_edge">El personaje toca el borde de la imagen y probablemente está recortado.</string>
+    <string name="export_package">Exportar paquete del personaje</string>
+    <string name="export_package_explain">Un archivo ZIP con las imágenes aprobadas, los archivos originales subidos (sin cambios), la identidad bloqueada y el modelo 3D, con un SHA-256 por archivo. Los borradores no se incluyen.</string>
+    <string name="package_exported">Paquete guardado y comprobado: %1$d archivos.</string>
+    <string name="cerr_package_check_failed">No se pudo comprobar el paquete después de guardarlo. Prueba otra ubicación.</string>
 </resources>

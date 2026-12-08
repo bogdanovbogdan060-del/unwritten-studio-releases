@@ -602,4 +602,19 @@
     <string name="cerr_identity_needs_approved">Gib eine Version frei, bevor du die Identität sperrst.</string>
     <string name="cerr_identity_damaged">Eine Identitätsdatei weicht von ihrem Eintrag ab. Es wurde nichts geändert.</string>
     <string name="cerr_identity_invalid">Prüfe die Eingabe: Namen dürfen nicht leer sein.</string>
+    <string name="remove_enclosed">Auch eingeschlossene Hintergrundflächen entfernen</string>
+    <string name="remove_enclosed_explain">Zum Beispiel zwischen Arm und Körper. Standardmäßig aus, weil solche Flächen Teil der Figur sein können (Augen, Zähne, ein weißes Hemd auf weißem Hintergrund).</string>
+    <string name="image_from_original">%1$s · aus dem Original (%2$s)</string>
+    <string name="image_from_working">%1$s · aus der verkleinerten Arbeitskopie</string>
+    <string name="cw_already_transparent">Das Bild hat bereits Transparenz; es wurde unverändert übernommen.</string>
+    <string name="cw_no_backdrop">Kein einfarbiger Hintergrund gefunden; fast nichts wurde entfernt.</string>
+    <string name="cw_dark_backdrop">Sehr dunkler Hintergrund: prüfe, ob dunkle Umrisse oder Haare mitentfernt wurden.</string>
+    <string name="cw_low_contrast">Ein großer Teil des Umrisses ähnelt der Hintergrundfarbe; die Kante kann ungleichmäßig sein.</string>
+    <string name="cw_enclosed_kept">Eingeschlossene Flächen in Hintergrundfarbe wurden behalten (z. B. zwischen Arm und Körper).</string>
+    <string name="cw_enclosed_removed">Eingeschlossene Flächen in Hintergrundfarbe wurden entfernt: prüfe, ob kein Teil der Figur fehlt.</string>
+    <string name="cw_touches_edge">Die Figur berührt den Bildrand und ist wahrscheinlich abgeschnitten.</string>
+    <string name="export_package">Figurenpaket exportieren</string>
+    <string name="export_package_explain">Eine ZIP-Datei mit den freigegebenen Bildern, den hochgeladenen Originalen (unverändert), der gesperrten Identität und dem 3D-Modell, mit SHA-256 für jede Datei. Entwürfe sind nicht enthalten.</string>
+    <string name="package_exported">Paket gespeichert und geprüft: %1$d Dateien.</string>
+    <string name="cerr_package_check_failed">Das Paket konnte nach dem Speichern nicht geprüft werden. Versuche einen anderen Speicherort.</string>
 </resources>

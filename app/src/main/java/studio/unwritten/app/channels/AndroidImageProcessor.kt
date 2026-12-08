@@ -7,6 +7,7 @@ import android.media.ExifInterface
 import studio.unwritten.core.channels.ChannelException
 import studio.unwritten.core.channels.ImageInfo
 import studio.unwritten.core.channels.ImageProcessor
+import studio.unwritten.app.render.HighQualityDecode
 import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -30,24 +31,8 @@ class AndroidImageProcessor : ImageProcessor {
     }
 
     override fun makeWorkingCopy(original: File, out: File, maxDim: Int): ImageInfo {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(original.absolutePath, bounds)
-        if (bounds.outWidth <= 0) throw ChannelException("The file is not an image that can be opened")
-        val opts = BitmapFactory.Options().apply { inSampleSize = sampleFor(bounds.outWidth, bounds.outHeight, maxDim); inPreferredConfig = Bitmap.Config.ARGB_8888 }
-        val decoded = BitmapFactory.decodeFile(original.absolutePath, opts) ?: throw ChannelException("The file is not an image that can be opened")
-        val m = Matrix()
-        when (exifOrientation(original)) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
-            ExifInterface.ORIENTATION_TRANSPOSE -> { m.postRotate(90f); m.postScale(-1f, 1f) }
-            ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
-        }
-        val longSide = max(decoded.width, decoded.height)
-        if (longSide > maxDim) { val s = maxDim.toFloat() / longSide; m.postScale(s, s) }
-        val result = if (m.isIdentity) decoded else Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true).also { if (it !== decoded) decoded.recycle() }
+        val p = HighQualityDecode.read(original, maxDim) ?: throw ChannelException("The file is not an image that can be opened")
+        val result = Bitmap.createBitmap(p.argb, p.width, p.height, Bitmap.Config.ARGB_8888)
         try {
             out.parentFile?.mkdirs()
             out.outputStream().use { if (!result.compress(Bitmap.CompressFormat.PNG, 100, it)) throw ChannelException("Could not save the image") }
@@ -55,8 +40,7 @@ class AndroidImageProcessor : ImageProcessor {
         } finally { result.recycle() }
     }
 
-    private fun exifOrientation(f: File): Int = runCatching { ExifInterface(f.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
-        .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    private fun exifOrientation(f: File) = HighQualityDecode.exifOrientation(f)
 
     private fun orientedSize(f: File, w: Int, h: Int): Pair<Int, Int> = when (exifOrientation(f)) {
         ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSPOSE, ExifInterface.ORIENTATION_TRANSVERSE -> h to w
@@ -83,17 +67,7 @@ class AndroidImageProcessor : ImageProcessor {
 
 /** Bitmap decode/encode for character drafts (orientation-corrected through the working copies). */
 class AndroidPixelIO : studio.unwritten.core.character.PixelIO {
-    override fun read(file: File, maxDim: Int): studio.unwritten.core.character.Pixels? {
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, o)
-        if (o.outWidth <= 0) return null
-        var s = 1; while (max(o.outWidth, o.outHeight) / (s * 2) >= maxDim) s *= 2
-        val b = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = s; inPreferredConfig = Bitmap.Config.ARGB_8888 }) ?: return null
-        try {
-            val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
-            return studio.unwritten.core.character.Pixels(b.width, b.height, px)
-        } finally { b.recycle() }
-    }
+    override fun read(file: File, maxDim: Int): studio.unwritten.core.character.Pixels? = HighQualityDecode.read(file, maxDim)
 
     override fun writePng(p: studio.unwritten.core.character.Pixels, file: File) {
         val b = Bitmap.createBitmap(p.argb, p.width, p.height, Bitmap.Config.ARGB_8888)

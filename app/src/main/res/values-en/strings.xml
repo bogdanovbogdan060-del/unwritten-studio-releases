@@ -602,4 +602,19 @@
     <string name="cerr_identity_needs_approved">Approve a version before locking the identity.</string>
     <string name="cerr_identity_damaged">An identity file differs from its record. Nothing was changed.</string>
     <string name="cerr_identity_invalid">Check the entry: names cannot be empty.</string>
+    <string name="remove_enclosed">Also remove enclosed background areas</string>
+    <string name="remove_enclosed_explain">For example between an arm and the body. Off by default, because such areas can be part of the character (eyes, teeth, a white shirt on a white background).</string>
+    <string name="image_from_original">%1$s · from the original (%2$s)</string>
+    <string name="image_from_working">%1$s · from the reduced working copy</string>
+    <string name="cw_already_transparent">The image already has transparency; it was kept as it is.</string>
+    <string name="cw_no_backdrop">No plain background was found; almost nothing was removed.</string>
+    <string name="cw_dark_backdrop">Very dark background: check that dark outlines or hair were not removed with it.</string>
+    <string name="cw_low_contrast">Much of the outline is close to the background colour; the edge may be uneven.</string>
+    <string name="cw_enclosed_kept">Enclosed areas in the background colour were kept (e.g. between an arm and the body).</string>
+    <string name="cw_enclosed_removed">Enclosed background-coloured areas were removed: check that no part of the character is missing.</string>
+    <string name="cw_touches_edge">The character touches the edge of the image and is probably cropped.</string>
+    <string name="export_package">Export character package</string>
+    <string name="export_package_explain">One ZIP file with the approved images, the original uploads (unchanged), the locked identity and the 3D model, with a SHA-256 for every file. Drafts are not included.</string>
+    <string name="package_exported">Package saved and checked: %1$d files.</string>
+    <string name="cerr_package_check_failed">The package could not be checked after saving. Try another location.</string>
 </resources>

@@ -15,7 +15,21 @@ enum class CharacterKind { TWO_D, THREE_D }
 
 /** One processed image of a draft or approved version (paths relative to the character directory). */
 @Serializable
-data class CharacterImage(val view: ReferenceView, val file: String, val width: Int, val height: Int, val hasAlpha: Boolean, val sha256: String)
+data class CharacterImage(
+    val view: ReferenceView, val file: String, val width: Int, val height: Int, val hasAlpha: Boolean, val sha256: String,
+    /** How the image was made (absent on images made before this was recorded). */
+    val source: ImageSource? = null,
+)
+
+/** Where a draft image's pixels came from and what processing reported. */
+@Serializable
+data class ImageSource(
+    /** True when made from the uploaded original (full quality); false when from the reduced working copy. */
+    val fromOriginal: Boolean,
+    /** Size of the decoded source before processing (orientation applied). */
+    val sourceWidth: Int, val sourceHeight: Int,
+    val cutout: CutoutReport? = null,
+)
 
 /** A candidate prepared from the references with one recipe. Drafts are never used in videos until approved. */
 @Serializable
@@ -95,7 +109,11 @@ class CharacterException(message: String, val code: String = "character_error") 
  * and `model/` beside it. Uploaded originals are kept byte-for-byte; every processing step writes new files.
  * Nothing is approved, replaced or deleted without an explicit call made from a user action.
  */
-class CharacterLibrary(val root: File, private val images: ImageProcessor, private val pixels: PixelIO) {
+class CharacterLibrary(
+    val root: File, private val images: ImageProcessor, private val pixels: PixelIO,
+    /** Largest long side of new draft images. Drafts are made from the originals and never enlarged. */
+    val draftMax: Int = DRAFT_MAX,
+) {
     init { root.mkdirs() }
 
     companion object {
@@ -103,6 +121,8 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
         private val REV_FILE = Regex("^rev_\\d{4,}\\.json$")
         const val MAX_IMAGE_BYTES = 40L * 1024 * 1024
         const val WORKING_MAX = 1600
+        /** Default long-side limit of new drafts; the app lowers it on devices with little memory. */
+        const val DRAFT_MAX = 3072
         private val rnd = SecureRandom()
         private fun token() = (1..12).map { "abcdefghijklmnopqrstuvwxyz0123456789"[rnd.nextInt(36)] }.joinToString("")
         fun isValidId(id: String) = ID.matches(id)
@@ -236,14 +256,24 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
         if (c.references.isEmpty()) throw CharacterException("Add at least one reference image first", "no_references")
         val draftId = "drf_" + token()
         val ddir = File(dir(id), "drafts/$draftId").apply { mkdirs() }
+        val used = recipe.copy(engine = DraftRecipe.CURRENT_ENGINE)
         val out = c.references.mapIndexed { i, ref ->
-            val src = pixels.read(File(dir(id), ref.workingFile), WORKING_MAX) ?: throw CharacterException("A reference image can no longer be read; replace it", "reference_unreadable")
-            val p = Cutout.process(src, recipe)
+            // Full quality: the uploaded original (orientation applied), reduced only if larger than draftMax.
+            // The working copy is the fallback for originals this device cannot decode at that size.
+            val original = File(dir(id), ref.originalFile)
+            val full = if (original.exists()) runCatching { pixels.read(original, draftMax) }.getOrNull() else null
+            val fromOriginal = full != null
+            val decoded = full ?: pixels.read(File(dir(id), ref.workingFile), WORKING_MAX)
+                ?: throw CharacterException("A reference image can no longer be read; replace it", "reference_unreadable")
+            val src = Resample.downscale(decoded, draftMax)
+            val result = Cutout.processWithReport(src, used)
+            val p = result.pixels
             val f = File(ddir, "${i}_${ref.view.name.lowercase()}.png")
             pixels.writePng(p, f)
-            CharacterImage(ref.view, "drafts/$draftId/${f.name}", p.width, p.height, p.argb.any { (it ushr 24) < 250 }, sha256Hex(f.readBytes()))
+            CharacterImage(ref.view, "drafts/$draftId/${f.name}", p.width, p.height, p.argb.any { (it ushr 24) < 250 }, sha256Hex(f.readBytes()),
+                ImageSource(fromOriginal, decoded.width, decoded.height, result.report))
         }
-        return update(id) { it.copy(drafts = it.drafts + CharacterDraft(draftId, System.currentTimeMillis(), recipe, out, identityLinkFor(it))) }
+        return update(id) { it.copy(drafts = it.drafts + CharacterDraft(draftId, System.currentTimeMillis(), used, out, identityLinkFor(it))) }
     }
 
     fun deleteDraft(id: String, draftId: String): LibraryCharacter {

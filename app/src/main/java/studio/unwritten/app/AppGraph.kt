@@ -48,7 +48,7 @@ class AppGraph(val context: Context) {
     val db = AppDatabase.create(context)
     val settings = Settings(context)
     /** Channels live in private app storage only (never uploaded anywhere). */
-    val characters = CharacterRepository(context, CharacterLibrary(File(context.filesDir, "characters"), AndroidImageProcessor(), AndroidPixelIO()))
+    val characters = CharacterRepository(context, CharacterLibrary(File(context.filesDir, "characters"), AndroidImageProcessor(), AndroidPixelIO(), draftMaxFor(Runtime.getRuntime().maxMemory())))
     val store = ProjectStore(File(context.filesDir, "projects"))
     val channels = ChannelRepository(context, ChannelStore(File(context.filesDir, "channels"), AndroidImageProcessor()), settings, characters, store)
     val users = UserManager(RoomUserRepository(db))
@@ -115,4 +115,14 @@ class Notifications(private val context: Context) {
     fun foregroundInfo(text: String): ForegroundInfo = if (Build.VERSION.SDK_INT >= 35)
         ForegroundInfo(1001, build(text), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
     else ForegroundInfo(1001, build(text), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+}
+
+/**
+ * Long-side limit of new character drafts for this device's memory. Processing one image of N×N pixels needs about
+ * 16·N² bytes at peak (decode, cut-out, edge band), so 3072 px needs roughly 150 MB.
+ */
+fun draftMaxFor(maxHeapBytes: Long): Int = when {
+    maxHeapBytes >= 480L shl 20 -> 3072
+    maxHeapBytes >= 250L shl 20 -> 2048
+    else -> studio.unwritten.core.character.CharacterLibrary.WORKING_MAX
 }

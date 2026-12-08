@@ -25,6 +25,11 @@ interface Canvas2D {
     fun drawImage(image: Image, l: Float, t: Float, r: Float, b: Float, alpha: Float = 1f)
     fun createImage(width: Int, height: Int, argb: IntArray): Image
     fun loadImage(path: String): Image?
+    /**
+     * Loads an image reduced (never enlarged) to fit within [maxWidth]×[maxHeight] with exact area averaging, for
+     * images drawn much smaller than their size. Canvases without this ability return the full image.
+     */
+    fun loadImage(path: String, maxWidth: Int, maxHeight: Int): Image? = loadImage(path)
 }
 
 interface Image { val width: Int; val height: Int }

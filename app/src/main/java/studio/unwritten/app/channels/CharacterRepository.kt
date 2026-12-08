@@ -57,6 +57,15 @@ class CharacterRepository(private val context: Context, val library: CharacterLi
     suspend fun setIdentitySource(id: String, sourceId: String?) = io { library.setIdentitySource(id, sourceId).also { reloadNow() } }
     /** Re-reads and hashes every identity file (can take a few seconds for large originals). */
     suspend fun verifyIdentity(id: String) = io { library.verifyIdentity(id) }
+    /** Writes the character package (zip) to a document the user chose, then re-reads it to check every file. */
+    suspend fun exportPackage(id: String, target: Uri) = io {
+        val c = library.require(id)
+        val out = context.contentResolver.openOutputStream(target, "wt") ?: throw CharacterException("The selected file cannot be opened", "not_found")
+        val m = out.use { studio.unwritten.core.character.CharacterPackage.write(library, c, it) }
+        val check = context.contentResolver.openInputStream(target)?.use { studio.unwritten.core.character.CharacterPackage.verify(it) }
+        if (check == null || !check.ok) throw CharacterException("The package could not be checked after writing", "package_check_failed")
+        m
+    }
 
     /** Adds a rendered view of the 3D model as a reference image (then usable for drafts and videos). */
     suspend fun addSnapshot(id: String, png: File, view: ReferenceView) = io { png.inputStream().use { library.addReference(id, it, "3d-snapshot.png", view) }.also { reloadNow() } }
