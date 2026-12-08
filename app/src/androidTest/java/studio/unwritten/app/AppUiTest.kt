@@ -56,32 +56,28 @@ class AppUiTest {
     }
 
     /**
-     * Brings [sel] on screen. First with the accessibility scroll actions (what TalkBack uses) on each scrollable
-     * container, largest first: forwards to its end, then backwards to its start. These scroll exactly one page and
-     * never touch what is under the finger (a finger swipe over the 3D view turns the model). Slow finger swipes
-     * are the fallback.
+     * Brings [sel] on screen. Each scrollable container on screen (tallest first) is scrolled inside its own
+     * bounds until [sel] appears or the container's end is reached, down and then back up. Gestures stay inside
+     * the container, so the controls under a 3D view scroll without turning the model. Pages longer than any
+     * fixed number of swipes are covered. Plain swipes are the fallback.
      */
     private fun reveal(sel: BySelector, swipes: Int = 20): UiObject2 {
         device.wait(Until.findObject(sel), 800)?.let { return it }
-        val fwd = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD.id
-        val back = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD.id
-        for (node in scrollables().filter { val r = android.graphics.Rect(); it.getBoundsInScreen(r); r.height() > r.width() / 4 }) {
-            for (action in intArrayOf(fwd, back)) {
-                var n = 0
-                while (n++ < swipes * 2) {
-                    device.findObject(sel)?.let { return it }
-                    if (!runCatching { node.performAction(action) }.getOrDefault(false)) break
-                    Thread.sleep(350)
-                }
+        repeat(2) {
+            val containers = runCatching { device.findObjects(By.scrollable(true)) }.getOrDefault(emptyList())
+                .filter { runCatching { val r = it.visibleBounds; r.height() > r.width() / 4 }.getOrDefault(false) }
+                .sortedByDescending { runCatching { it.visibleBounds.height() }.getOrDefault(0) }
+            for (cont in containers) for (dir in listOf(androidx.test.uiautomator.Direction.DOWN, androidx.test.uiautomator.Direction.UP)) {
+                runCatching { cont.setGestureMarginPercentage(0.15f); cont.scrollUntil(dir, Until.findObject(sel)) }.getOrNull()?.let { return it }
+                device.findObject(sel)?.let { return it }
             }
         }
-        device.findObject(sel)?.let { return it }
         val w = device.displayWidth; val h = device.displayHeight
-        repeat(swipes) {
+        repeat(swipes * 2) {
             device.wait(Until.findObject(sel), 600)?.let { return it }
             device.swipe(w / 2, (h * 0.66).toInt(), w / 2, (h * 0.46).toInt(), 100)
         }
-        repeat(swipes * 2) {
+        repeat(swipes * 3) {
             device.wait(Until.findObject(sel), 600)?.let { return it }
             device.swipe(w / 2, (h * 0.40).toInt(), w / 2, (h * 0.60).toInt(), 100)
         }
@@ -203,8 +199,11 @@ class AppUiTest {
         step("duplicate")
         nav("Channels")
         need(contains("My channels"))
-        reveal(contains(name))
-        reveal(By.desc("Channel actions")).click()
+        // the actions button of this channel's card (other channels, e.g. from the fresh-install test, come first)
+        retry {
+            val title = reveal(contains(name)).visibleBounds
+            device.findObjects(By.desc("Channel actions")).minByOrNull { kotlin.math.abs(it.visibleBounds.centerY() - title.centerY()) }!!.click()
+        }
         tapC("Duplicate channel")
         need(contains("$name (copy)"))
         tap("Duplicate")
