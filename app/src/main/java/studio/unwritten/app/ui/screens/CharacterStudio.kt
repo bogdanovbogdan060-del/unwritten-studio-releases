@@ -259,8 +259,6 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                 }
             }
 
-            IdentitySection(graph, c, items, busy) { b -> run(b) }
-
             // A character made as "3D from images" opens on its 3D workflow; a 2D character on its 2D workflow.
             // (Previously the 3D section always came after the whole 2D workflow, far down a long screen.)
             val twoDSections: @Composable () -> Unit = {
@@ -452,7 +450,9 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                     QuietButton(stringResource(if (c.model != null) R.string.replace_model else R.string.import_3d_model), Modifier.fillMaxWidth(), enabled = !busy) { importModel.launch(MODEL_MIME_TYPES) }
                 }
             }
-            if (c.kind == CharacterKind.THREE_D) { threeDSections(); twoDSections() } else { twoDSections(); threeDSections() }
+            // The identity card appears only when there is something to show or do; on 3D characters it follows the 3D work.
+            val identity: @Composable () -> Unit = { if (identitySectionUseful(c, items)) IdentitySection(graph, c, items, busy) { b -> run(b) } }
+            if (c.kind == CharacterKind.THREE_D) { threeDSections(); identity(); twoDSections() } else { identity(); twoDSections(); threeDSections() }
 
             val deleteLockedMsg = stringResource(R.string.identity_delete_locked)
             OutlinedButton({ if (c.lockedVersion != null) error = deleteLockedMsg else confirmDelete = true }, Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)) { Text(stringResource(R.string.delete_character)) }

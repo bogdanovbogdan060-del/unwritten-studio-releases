@@ -40,6 +40,11 @@ fun IdentityLinkText(link: IdentityLink?, items: List<LibraryCharacter>) {
     Text(stringResource(R.string.identity_link, name, link.revision, link.approvedVersion), color = Muted, style = MaterialTheme.typography.labelSmall)
 }
 
+/** Locked, lockable (an approved version), following another identity, or able to follow one in the same channel. */
+fun identitySectionUseful(c: LibraryCharacter, items: List<LibraryCharacter>): Boolean =
+    c.identity != null || c.approved != null || c.identitySource != null ||
+        items.any { it.id != c.id && it.lockedVersion != null && it.ownerChannelId == c.ownerChannelId }
+
 private fun parseHex(s: String): Int? = Regex("^#?([0-9a-fA-F]{6})$").find(s.trim())?.groupValues?.get(1)?.toInt(16)?.let { it or (0xFF shl 24) }
 
 /**
