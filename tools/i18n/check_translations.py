@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 RES = "app/src/main/res"
 LOCALES = ["values", "values-en", "values-es", "values-de"]
 # Same in every language on purpose (brand names, units, short technical labels)
-SAME_OK = {"app_name", "light_studio", "animation_n", "mr_blend_shapes", "engine_system", "engine_system_short", "filter_2d", "filter_3d", "format", "status", "channel_logo", "channel_banner",
+SAME_OK = {"expr_neutral", "app_name", "light_studio", "animation_n", "mr_blend_shapes", "engine_system", "engine_system_short", "filter_2d", "filter_3d", "format", "status", "channel_logo", "channel_banner",
            "nav_channels", "logo_and_banner", "open", "no", "style_original", "videos_made", "stage_EXPORT", "stage_THUMBNAIL", "mode",
            "pacing_standard", "step_branding", "ws_branding", "thumb_document", "kind_2d", "kind_3d", "accent_other", "more_app", "detail", "view_detail",
            "more_studios", "version_n", "identity_colour_hex"}  # German uses the same words; hex notation is universal

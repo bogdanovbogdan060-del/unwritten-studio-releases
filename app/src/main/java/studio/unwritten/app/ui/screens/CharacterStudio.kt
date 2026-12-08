@@ -514,7 +514,8 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
             }
             // The identity card appears only when there is something to show or do; on 3D characters it follows the 3D work.
             val identity: @Composable () -> Unit = { if (identitySectionUseful(c, items)) IdentitySection(graph, c, items, busy) { b -> run(b) } }
-            if (c.kind == CharacterKind.THREE_D) { threeDSections(); identity(); twoDSections() } else { identity(); twoDSections(); threeDSections() }
+            val rigSection: @Composable () -> Unit = { RigSection(graph, c, items, "5", busy, { info = it }) { b -> run(b) } }
+            if (c.kind == CharacterKind.THREE_D) { threeDSections(); identity(); twoDSections(); rigSection() } else { identity(); twoDSections(); rigSection(); threeDSections() }
 
             val deleteLockedMsg = stringResource(R.string.identity_delete_locked)
             OutlinedButton({ if (c.lockedVersion != null) error = deleteLockedMsg else confirmDelete = true }, Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)) { Text(stringResource(R.string.delete_character)) }

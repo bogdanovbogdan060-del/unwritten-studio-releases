@@ -48,6 +48,17 @@ object ProjectFactory {
             else -> emptyList()
         }
         if (c.mode == CharacterMode.REFERENCE_IMAGE && images.isEmpty()) throw ChannelException("The channel uses its own character but no image is uploaded")
+        // The cut-out rig, only when the user chose to use it in videos; its part files are copied like the images.
+        val rig = libChar?.rig?.takeIf { it.useInVideos && approved != null }
+        val rigDir = rig?.let { r ->
+            File(assets, "rig").also { d ->
+                for (part in r.parts) {
+                    val src = File(library!!.dir(libChar.id), "rig/${part.file}")
+                    if (!src.isFile) throw ChannelException("A part of the character's rig is missing; import the rig again")
+                    src.copyTo(File(d, part.file), overwrite = true)
+                }
+            }.absolutePath
+        }
         val logo = ch.logoFile?.takeIf { ch.branding.showLogo }?.let { rel -> channels.resolve(ch, rel) }?.let { src ->
             File(assets, "logo.png").also { src.copyTo(it, overwrite = true) }.absolutePath
         }
@@ -64,7 +75,7 @@ object ProjectFactory {
             researchInstructions = ch.content.researchInstructions,
             characterId = libChar?.id,
             characterVersion = approved?.version,
-            presenter = PresenterSettings(c.mode, images, c.builtin.takeIf { c.mode == CharacterMode.BUILTIN }, c.presence.share),
+            presenter = PresenterSettings(c.mode, images, c.builtin.takeIf { c.mode == CharacterMode.BUILTIN }, c.presence.share, rig, rigDir),
             branding = BrandingSettings(ch.watermarkText(), ch.branding.kicker, logo, ch.branding.accentColor, ch.branding.logoPosition,
                 ch.branding.subtitleSize, ch.branding.openingTitle, ch.branding.endCard, ch.branding.thumbnailStyle.designId),
             pacing = ch.pacing,

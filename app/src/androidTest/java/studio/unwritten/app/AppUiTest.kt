@@ -56,13 +56,27 @@ class AppUiTest {
     }
 
     /**
-     * Brings [sel] on screen using the accessibility scroll actions (what TalkBack uses), forwards then backwards;
-     * finger swipes are the fallback. Forms are longer than small screens.
+     * Brings [sel] on screen. First with the accessibility scroll actions (what TalkBack uses) on each scrollable
+     * container, largest first: forwards to its end, then backwards to its start. These scroll exactly one page and
+     * never touch what is under the finger (a finger swipe over the 3D view turns the model). Slow finger swipes
+     * are the fallback.
      */
     private fun reveal(sel: BySelector, swipes: Int = 20): UiObject2 {
         device.wait(Until.findObject(sel), 800)?.let { return it }
+        val fwd = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD.id
+        val back = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD.id
+        for (node in scrollables().filter { val r = android.graphics.Rect(); it.getBoundsInScreen(r); r.height() > r.width() / 4 }) {
+            for (action in intArrayOf(fwd, back)) {
+                var n = 0
+                while (n++ < swipes * 2) {
+                    device.findObject(sel)?.let { return it }
+                    if (!runCatching { node.performAction(action) }.getOrDefault(false)) break
+                    Thread.sleep(350)
+                }
+            }
+        }
+        device.findObject(sel)?.let { return it }
         val w = device.displayWidth; val h = device.displayHeight
-        // slow finger swipes (no fling), down then back up
         repeat(swipes) {
             device.wait(Until.findObject(sel), 600)?.let { return it }
             device.swipe(w / 2, (h * 0.66).toInt(), w / 2, (h * 0.46).toInt(), 100)
@@ -71,11 +85,10 @@ class AppUiTest {
             device.wait(Until.findObject(sel), 600)?.let { return it }
             device.swipe(w / 2, (h * 0.40).toInt(), w / 2, (h * 0.60).toInt(), 100)
         }
-        // accessibility scroll actions as a last resort
-        val fwd = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD.id
-        for (node in scrollables()) repeat(swipes) { device.findObject(sel)?.let { return it }; if (!node.performAction(fwd)) return@repeat; device.waitForIdle(1500) }
         return need(sel, 2000)
     }
+    /** Taps the control with test tag [id]. */
+    private fun tapTag(id: String) = retry { settledClick(reveal(By.res(id))) }
     /** Case-insensitive (also for Cyrillic) exact text, and "contains" for nodes whose texts are merged. */
     private fun exact(t: String) = By.text(java.util.regex.Pattern.compile("(?iu)" + java.util.regex.Pattern.quote(t)))
     private fun contains(t: String) = By.text(java.util.regex.Pattern.compile("(?ius).*" + java.util.regex.Pattern.quote(t) + ".*"))
@@ -136,6 +149,37 @@ class AppUiTest {
         device.findObject(By.text("Skip"))?.click()
         need(contains("My channels"))
         assertNull("no PIN anywhere", device.findObject(By.textContains("PIN")))
+    }
+
+    /**
+     * Run first, straight after installation: a completely empty application database. Every screen of the new
+     * character tools opens and works without any channel or character made by the user beforehand.
+     */
+    @Test fun freshInstallEmptyDatabase() = logged("fresh install") {
+        assertTrue("no channels on a fresh install", graph.channels.channels.value.isEmpty())
+        assertTrue("no characters on a fresh install", graph.characters.library.list().isEmpty())
+        need(contains("No channels yet"))
+        shot("fresh_channels_empty")
+        nav("Characters")
+        assertTrue("characters ask for a channel first", device.wait(Until.hasObject(contains("Create a channel first")), T))
+        shot("fresh_characters_no_channel")
+        step("first channel and character")
+        val ws = workspace("Fresh WS")
+        need(contains("No characters yet"))
+        tap("New 2D character")
+        val field = device.wait(Until.findObject(By.clazz("android.widget.EditText")), T)!!
+        field.text = "Fresh Character"
+        tap("Save")
+        assertTrue("character created", waitFor { graph.characters.library.list().any { it.name == "Fresh Character" && it.ownerChannelId == ws.id } })
+        // the studio of a brand-new character: every section renders, including the identity and the rig
+        need(contains("Fresh Character"))
+        reveal(By.res("rig_section")); reveal(By.res("import_rig"))
+        assertTrue("rig naming guide shown for a new character", device.hasObject(By.res("rig_guide")))
+        shot("fresh_studio_rig")
+        val c = graph.characters.library.list().single()
+        assertNull(c.rig); assertNull(c.identity); assertTrue(c.versions.isEmpty())
+        device.pressBack()
+        step("done")
     }
 
     @Test fun wizardDuplicateAndVoiceList() = logged("wizard") {
@@ -336,6 +380,43 @@ class AppUiTest {
         step("done")
     }
 
+    /** Phase E: the cut-out rig section: import result, validation, live pose preview, and use in videos (confirmed). */
+    @Test fun rigSectionInStudio() = logged("rig section") {
+        val ws = workspace("Rig WS ${System.currentTimeMillis() % 100000}")
+        val c = runBlocking {
+            val c = graph.characters.create("UI Rigged", CharacterKind.TWO_D, ws.id)
+            val f = File(inst.targetContext.cacheDir, "ui_rig_flat.png").apply { writeBytes(RigFixture.flat()) }
+            graph.characters.addReference(c.id, Uri.fromFile(f), studio.unwritten.core.channels.ReferenceView.PRIMARY)
+            graph.characters.approve(c.id, graph.characters.generateDraft(c.id, studio.unwritten.core.character.DraftRecipe(studio.unwritten.core.character.DraftStyle.CUTOUT)).drafts.single().id)
+            graph.characters.lockIdentity(c.id)
+            val ora = File(inst.targetContext.cacheDir, "ui_rig.ora").apply { writeBytes(RigFixture.ora()) }
+            graph.characters.importRig(c.id, Uri.fromFile(ora), replaceConfirmed = false)
+        }
+        nav("Characters")
+        tapC("UI Rigged")
+        step("rig summary")
+        val summary = reveal(By.res("rig_summary")).text
+        assertTrue("summary: $summary", summary.contains("12 parts") && summary.contains("600 × 900"))
+        assertTrue("silhouette match shown", device.hasObject(contains("Silhouette match")))
+        assertFalse("no warnings for a matching rig", device.hasObject(By.res("rig_warning")))
+        step("preview")
+        val preview = reveal(By.res("rig_preview"))
+        shot("rig_section_standing")
+        tap("Pointing")
+        Thread.sleep(1500)
+        shot("rig_section_pointing")
+        assertTrue("preview on screen", preview.visibleBounds.height() > 100)
+        step("use in videos")
+        assertFalse(graph.characters.library.require(c.id).rig!!.useInVideos)
+        retry { settledClick(reveal(By.res("rig_in_videos"))) }
+        need(exact("Use in videos")).click()
+        assertTrue("used in videos after confirmation", waitFor { graph.characters.library.require(c.id).rig!!.useInVideos })
+        assertTrue("identity unchanged", graph.characters.library.verifyIdentity(c.id).ok)
+        reveal(By.res("export_rig_ora")); shot("rig_section_exports")
+        device.pressBack()
+        step("done")
+    }
+
     /**
      * Colour check of the real viewer: a flat colour card (known sRGB swatches in a mipmapped PNG) is rendered by
      * Filament and read back through "Use this view". Unlit swatches must come back as authored, and a lit (PBR)
@@ -411,11 +492,11 @@ class AppUiTest {
         val front = snap(); log("review front: red ${red(front)} blue ${blue(front)}")
         assertTrue("front shows the red side", red(front) > 1000 && blue(front) < red(front) / 20)
         step("back")
-        tap("Back"); Thread.sleep(1500)
+        tapTag("camera_BACK"); Thread.sleep(1500)
         val back = snap(); log("review back: red ${red(back)} blue ${blue(back)}")
         assertTrue("back view shows the blue side", blue(back) > 1000 && red(back) < blue(back) / 20)
         shot("viewer_back")
-        tap("Front"); Thread.sleep(1000)
+        tapTag("camera_FRONT"); Thread.sleep(1000)
         step("animation")
         tapUntil("animation_0") { device.hasObject(contains("❚❚")) }
         val areas = (1..4).map { Thread.sleep(450); red(snap()) }

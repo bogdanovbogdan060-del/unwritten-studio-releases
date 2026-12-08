@@ -57,7 +57,7 @@ fun lineageWarning(link: IdentityLink, owner: LibraryCharacter?): String? {
 
 /** True when something of [c] was made from an older state of its identity. */
 fun hasStaleLineage(c: LibraryCharacter, items: List<LibraryCharacter>): Boolean {
-    val links = listOfNotNull(c.model?.identity, c.approved?.identity)
+    val links = listOfNotNull(c.model?.identity, c.approved?.identity, c.rig?.identity)
     return links.any { l -> val o = items.firstOrNull { it.id == l.characterId }?.identity; o == null || !o.locked || o.current.revision != l.revision }
 }
 

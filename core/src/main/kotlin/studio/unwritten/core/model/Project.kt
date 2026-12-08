@@ -89,6 +89,9 @@ data class PresenterSettings(
     val builtin: CharacterSpec? = null,
     /** Share of running time with the presenter on screen. */
     val share: Double = 0.12,
+    /** The character's cut-out rig, when the user chose to use it in videos; part files are copied to [rigDir]. */
+    val rig: studio.unwritten.core.character.CharacterRig? = null,
+    val rigDir: String? = null,
 )
 
 @Serializable

@@ -86,6 +86,28 @@ class CharacterRepository(private val context: Context, val library: CharacterLi
     /** Adds a rendered view of the 3D model as a reference image (then usable for drafts and videos). */
     suspend fun addSnapshot(id: String, png: File, view: ReferenceView) = io { png.inputStream().use { library.addReference(id, it, "3d-snapshot.png", view, fromModel = true) }.also { reloadNow() } }
 
+    // 2D cut-out rig (Phase E). Using it in videos and replacing or removing it are confirmed in the UI first.
+    suspend fun importRig(id: String, uri: Uri, replaceConfirmed: Boolean) = io { open(uri) { i, n -> library.importRig(id, i, n, replaceConfirmed) }.also { reloadNow() } }
+    suspend fun removeRig(id: String) = io { library.removeRig(id, confirmedByUser = true).also { reloadNow() } }
+    suspend fun revalidateRig(id: String) = io { library.revalidateRig(id).also { reloadNow() } }
+    suspend fun setRigInVideos(id: String, use: Boolean) = io { library.setRigInVideos(id, use, confirmedByUser = true).also { reloadNow() } }
+    suspend fun editRigPart(id: String, partId: String, pivotX: Float, pivotY: Float, parent: String?, minAngle: Float, maxAngle: Float) =
+        io { library.editRigPart(id, partId, pivotX, pivotY, parent, minAngle, maxAngle).also { reloadNow() } }
+    suspend fun saveRigPose(id: String, pose: studio.unwritten.core.character.RigPose) = io { library.saveRigPose(id, pose).also { reloadNow() } }
+    suspend fun deleteRigPose(id: String, name: String) = io { library.deleteRigPose(id, name).also { reloadNow() } }
+    suspend fun saveRigExpression(id: String, e: studio.unwritten.core.character.RigExpression) = io { library.saveRigExpression(id, e).also { reloadNow() } }
+    /** Software-composited preview of the rig in [state]. */
+    suspend fun renderRig(id: String, state: studio.unwritten.core.character.RigState, maxDim: Int = 900): android.graphics.Bitmap = withContext(Dispatchers.Default) {
+        val p = library.renderRig(id, state, maxDim)
+        android.graphics.Bitmap.createBitmap(p.argb, p.width, p.height, android.graphics.Bitmap.Config.ARGB_8888)
+    }
+    suspend fun exportRigOra(id: String, target: Uri) = io {
+        (context.contentResolver.openOutputStream(target, "wt") ?: throw CharacterException("The selected file cannot be opened", "not_found")).use { library.exportRigOra(id, it) }
+    }
+    suspend fun exportRigSequence(id: String, pose: studio.unwritten.core.model.CharacterPose, expression: studio.unwritten.core.model.CharacterExpression, target: Uri): Int = io {
+        (context.contentResolver.openOutputStream(target, "wt") ?: throw CharacterException("The selected file cannot be opened", "not_found")).use { library.exportRigSequence(id, pose, expression, it) }
+    }
+
     fun file(c: LibraryCharacter, rel: String): File = library.file(c, rel)
 
     private fun <T> open(uri: Uri, block: (java.io.InputStream, String) -> T): T {

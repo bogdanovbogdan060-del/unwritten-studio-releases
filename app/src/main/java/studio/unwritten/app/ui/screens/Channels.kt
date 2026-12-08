@@ -357,10 +357,12 @@ fun PresenterPreview(graph: AppGraph, ch: Channel) {
     var framing by remember { mutableStateOf(CharacterFraming.MEDIUM) }
     var bmp by remember { mutableStateOf<Bitmap?>(null) }
     val accent = ch.branding.accentColor
-    val key = listOf(c.mode, lib?.approved?.version, lib?.id, c.builtin, framing, accent)
+    val key = listOf(c.mode, lib?.approved?.version, lib?.id, c.builtin, framing, accent, lib?.rig?.updatedAt, lib?.rig?.useInVideos)
     LaunchedEffect(key) {
         bmp = if (c.mode == CharacterMode.NONE || (c.mode == CharacterMode.REFERENCE_IMAGE && lib?.approved == null)) null else withContext(Dispatchers.Default) {
-            val presenter = if (c.mode == CharacterMode.REFERENCE_IMAGE && lib?.approved != null)
+            val rig = lib?.rig?.takeIf { it.useInVideos && lib.approved != null && c.mode == CharacterMode.REFERENCE_IMAGE }
+            val presenter = if (rig != null) studio.unwritten.core.character.RigPresenter(rig, graph.characters.file(lib, "rig").absolutePath)
+            else if (c.mode == CharacterMode.REFERENCE_IMAGE && lib?.approved != null)
                 ReferenceImagePresenter(lib.approved!!.images.map { PresenterImage(graph.characters.file(lib, it.file).absolutePath, if (it.view.usedInVideo) it.view else ReferenceView.PRIMARY, it.hasAlpha, it.sha256) })
             else CharacterRenderer(c.builtin)
             val px = AndroidRasterizer(graph.fonts).render(960, 540) { cv ->

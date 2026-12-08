@@ -15,13 +15,13 @@ import java.util.zip.ZipOutputStream
  * identity files are exactly the ones stored in the app; `manifest.json` lists every file with its SHA-256.
  *
  * Contents: `character.json`, `references/` (original uploads and working copies), `versions/` (approved images),
- * `identity/` (the write-once identity store), `model/` (the 3D model, if any), `manifest.json`, `README.txt`.
+ * `identity/` (the write-once identity store), `model/` (the 3D model, if any), `rig/` (the cut-out rig, if any), `manifest.json`, `README.txt`.
  * Unapproved drafts and 3D work-in-progress are left out.
  */
 object CharacterPackage {
     const val FORMAT = "unwritten-character-package"
     const val VERSION = 1
-    private val INCLUDED = listOf("references/", "versions/", "identity/", "model/")
+    private val INCLUDED = listOf("references/", "versions/", "identity/", "model/", "rig/")
 
     @Serializable
     data class Entry(val path: String, val sha256: String, val bytes: Long)
@@ -79,6 +79,7 @@ object CharacterPackage {
         appendLine("references/      original uploads exactly as provided (original.*) and reduced working copies")
         appendLine("identity/        locked identity: write-once copies named by SHA-256 and numbered revisions")
         appendLine("model/           3D model (GLB), if the character has one")
+        appendLine("rig/             2D cut-out rig: the uploaded layer file (source.*) and one PNG per part")
         appendLine("manifest.json    every file with its SHA-256 and size")
         c.lockedVersion?.let { appendLine(); appendLine("The locked source of truth is approved version $it.") }
     }

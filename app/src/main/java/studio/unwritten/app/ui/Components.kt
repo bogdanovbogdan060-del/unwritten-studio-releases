@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -96,9 +97,9 @@ fun RowCenter(content: @Composable RowScope.() -> Unit) = Row(verticalAlignment 
 /** Wrapping row of choice chips (long translations wrap instead of being clipped). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun <T> ChoiceChips(options: List<T>, selected: T?, label: @Composable (T) -> String, enabled: Boolean = true, onSelect: (T) -> Unit) {
+fun <T> ChoiceChips(options: List<T>, selected: T?, label: @Composable (T) -> String, enabled: Boolean = true, tag: String? = null, onSelect: (T) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        options.forEach { o -> FilterChip(o == selected, { onSelect(o) }, enabled = enabled, label = { Text(label(o)) }) }
+        options.forEach { o -> FilterChip(o == selected, { onSelect(o) }, enabled = enabled, label = { Text(label(o)) }, modifier = if (tag != null) Modifier.testTag("${tag}_$o") else Modifier) }
     }
 }
 
@@ -232,6 +233,7 @@ private val characterErrorRes: Map<String, Int> = mapOf(
     "identity_locked" to R.string.cerr_identity_locked, "identity_not_locked" to R.string.cerr_identity_not_locked,
     "identity_needs_approved" to R.string.cerr_identity_needs_approved, "identity_damaged" to R.string.cerr_identity_damaged,
     "identity_invalid" to R.string.cerr_identity_invalid, "package_check_failed" to R.string.cerr_package_check_failed, "identity_review_needed" to R.string.cerr_identity_review_needed,
+    "rig_exists" to R.string.cerr_rig_exists, "rig_too_large" to R.string.cerr_rig_too_large, "rig_not_layers" to R.string.cerr_rig_not_layers, "rig_no_layers" to R.string.cerr_rig_no_layers, "rig_too_many_layers" to R.string.cerr_rig_too_many_layers, "rig_missing" to R.string.cerr_rig_missing, "rig_part_missing" to R.string.cerr_rig_part_missing, "rig_parent_loop" to R.string.cerr_rig_parent_loop, "rig_bad_limits" to R.string.cerr_rig_bad_limits, "rig_variant_missing" to R.string.cerr_rig_variant_missing, "rig_needs_approval" to R.string.cerr_rig_needs_approval,
 )
 
 /** The text shown for an error, in the interface language where the error has a known code. */

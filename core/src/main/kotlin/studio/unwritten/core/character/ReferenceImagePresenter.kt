@@ -86,7 +86,10 @@ class ReferenceImagePresenter(private val images: List<PresenterImage>) : Presen
 object Presenters {
     /** The presenter a production uses; legacy projects (no channel) keep the globally approved built-in character. */
     fun of(settings: ProductionSettings, legacyBuiltin: CharacterSpec = CharacterSpec()): Presenter = when (settings.presenter.mode) {
-        CharacterMode.REFERENCE_IMAGE -> ReferenceImagePresenter(settings.presenter.images)
+        CharacterMode.REFERENCE_IMAGE -> settings.presenter.rig
+            ?.takeIf { r -> settings.presenter.rigDir?.let { d -> r.parts.all { java.io.File(d, it.file).isFile } } == true }
+            ?.let { RigPresenter(it, settings.presenter.rigDir!!) }
+            ?: ReferenceImagePresenter(settings.presenter.images)
         else -> CharacterRenderer(settings.presenter.builtin ?: legacyBuiltin)
     }
 }

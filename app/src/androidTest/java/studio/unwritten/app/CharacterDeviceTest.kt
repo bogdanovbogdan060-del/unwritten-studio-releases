@@ -237,4 +237,53 @@ class CharacterDeviceTest {
             }.array()
         }
     }
+
+    /** Phase E: a layered OpenRaster file rigged, validated, rendered with Android's canvas and exported, on the device. */
+    @Test fun cutOutRigImportRenderAndExport() = runBlocking {
+        val lib = CharacterLibrary(File(root, "rig"), AndroidImageProcessor(), AndroidPixelIO())
+        var c = lib.create("Rigged", CharacterKind.TWO_D)
+        c = lib.addReference(c.id, RigFixture.flat().inputStream(), "figure.png", ReferenceView.PRIMARY)
+        c = lib.approve(c.id, lib.generateDraft(c.id, DraftRecipe(DraftStyle.CUTOUT)).drafts.single().id)
+        lib.lockIdentity(c.id, true)
+        lib.setPalette(c.id, listOf(PaletteColor("Coat", RigFixture.COAT and 0xFFFFFF)))
+        val ora = RigFixture.ora()
+        c = lib.importRig(c.id, ora.inputStream(), "figure.ora")
+        val rig = c.rig!!
+        assertEquals(12, rig.parts.size)
+        assertEquals("upper_arm_r", rig.parts.first { it.id == "forearm_r" }.parent)
+        assertTrue("silhouette IoU ${rig.validation.silhouetteIoU}", rig.validation.silhouetteIoU!! > 0.9)
+        assertEquals("warnings ${rig.validation.warnings}", emptyList<RigWarning>(), rig.validation.warnings)
+        assertEquals(PaletteVerdict.EXACT, rig.validation.palette.single().verdict)
+        assertTrue("the identity is unchanged", lib.verifyIdentity(c.id).ok)
+        assertArrayEquals("the upload is kept byte for byte", ora, File(lib.dir(c.id), "rig/source.ora").readBytes())
+
+        // The video presenter, drawn by Android's canvas exactly as in a render
+        val presenter = RigPresenter(rig, File(lib.dir(c.id), "rig").absolutePath)
+        val fonts = studio.unwritten.app.render.Typefaces(ctx)
+        fun frame(pose: studio.unwritten.core.model.CharacterPose, voice: Float, t: Double) = studio.unwritten.app.render.AndroidRasterizer(fonts).render(960, 540) { cv ->
+            cv.scale(0.5f, 0.5f); cv.clear(0xFF30343C.toInt())
+            presenter.draw(cv, pose, studio.unwritten.core.model.CharacterExpression.NEUTRAL, studio.unwritten.core.model.CharacterFraming.FULL_BODY, t, voice, 960f)
+        }
+        val standing = frame(studio.unwritten.core.model.CharacterPose.STANDING, 0f, 1.2)
+        val pointing = frame(studio.unwritten.core.model.CharacterPose.POINTING, 0.9f, 1.2)
+        val shots = File(ctx.getExternalFilesDir(null), "shots").apply { mkdirs() }
+        for ((n, px) in listOf("rig_standing" to standing, "rig_pointing" to pointing))
+            File(shots, "$n.png").outputStream().use { Bitmap.createBitmap(px, 960, 540, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // the figure is centred at x=480 (half scale); the raised right arm reaches well to the left of the body
+        fun coatLeftOf(px: IntArray, xMax: Int) = (0 until 540).sumOf { y -> (0 until xMax).count { x -> val v = px[y * 960 + x]; kotlin.math.abs((v shr 16 and 255) - 43) < 12 && kotlin.math.abs((v and 255) - 85) < 12 } }
+        assertEquals("nothing left of the body when standing", 0, coatLeftOf(standing, 380))
+        assertTrue("the raised arm when pointing", coatLeftOf(pointing, 380) > 500)
+
+        // Exports: OpenRaster and a PNG sequence that Android decodes
+        val oraOut = java.io.ByteArrayOutputStream(); lib.exportRigOra(c.id, oraOut)
+        val names = ArrayList<String>(); java.util.zip.ZipInputStream(oraOut.toByteArray().inputStream()).use { z -> while (true) names += (z.nextEntry ?: break).name }
+        assertEquals("mimetype", names.first()); assertTrue(names.containsAll(listOf("stack.xml", "mergedimage.png", "unwritten-rig.json")))
+        val seq = java.io.ByteArrayOutputStream()
+        assertEquals(12, lib.exportRigSequence(c.id, studio.unwritten.core.model.CharacterPose.PRESENTING, studio.unwritten.core.model.CharacterExpression.SURPRISED, seq, seconds = 0.5, fps = 24, maxHeight = 450))
+        java.util.zip.ZipInputStream(seq.toByteArray().inputStream()).use { z ->
+            assertEquals("frame_0001.png", z.nextEntry!!.name)
+            val bytes = z.readBytes(); val b = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)!!
+            assertEquals(300 to 450, b.width to b.height)
+        }
+    }
 }

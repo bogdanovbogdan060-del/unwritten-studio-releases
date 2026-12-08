@@ -290,10 +290,23 @@ fun ModelViewerScreen(graph: AppGraph, id: String, draftId: String? = null, back
             Text(stringResource(R.string.viewer_hint), color = Muted, style = MaterialTheme.typography.bodyMedium)
             ErrorText(error); SuccessText(info)
             if (model.origin == ModelOrigin.GENERATED) Text(stringResource(R.string.proxy_label), color = GoldLight, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("proxy_label"))
+            Text(stringResource(R.string.save_view_as), color = Muted)
+            ChoiceChips(listOf(ReferenceView.PRIMARY, ReferenceView.FULL_BODY, ReferenceView.PORTRAIT, ReferenceView.SIDE, ReferenceView.BACK), view, { viewLabel(it) }, tag = "save_as") { view = it }
+            GoldButton(stringResource(R.string.use_this_view), Modifier.fillMaxWidth().testTag("use_this_view"), enabled = holder != null) {
+                val bmp = holder?.snapshot()
+                if (bmp == null) { error = "—"; return@GoldButton }
+                scope.launchUi {
+                    try {
+                        val f = withContext(Dispatchers.IO) { File.createTempFile("snap", ".png", graph.context.cacheDir).also { out -> out.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
+                        graph.characters.addSnapshot(c.id, f, view); f.delete()
+                        info = addedMsg
+                    } catch (e: Exception) { error = e.message ?: e.toString() }
+                }
+            }
             Text(stringResource(R.string.camera_view), color = Muted)
-            ChoiceChips(CameraView.entries, camera, { stringResource(cameraLabel(it)) }) { camera = it; holder?.setCamera(it) }
+            ChoiceChips(CameraView.entries, camera, { stringResource(cameraLabel(it)) }, tag = "camera") { camera = it; holder?.setCamera(it) }
             Text(stringResource(R.string.lighting), color = Muted)
-            ChoiceChips(LightPreset.entries, light, { stringResource(lightLabel(it)) }) { light = it; holder?.setLight(it) }
+            ChoiceChips(LightPreset.entries, light, { stringResource(lightLabel(it)) }, tag = "light") { light = it; holder?.setLight(it) }
             val names = holder?.animationNames.orEmpty()
             if (names.isNotEmpty()) {
                 Text(stringResource(R.string.animations), color = Muted)
@@ -307,19 +320,6 @@ fun ModelViewerScreen(graph: AppGraph, id: String, draftId: String? = null, back
             if (identityImage != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(compare, { compare = it }, Modifier.testTag("compare_identity"), colors = SwitchDefaults.colors(checkedThumbColor = OnAccent, checkedTrackColor = Gold))
                 Spacer(Modifier.width(Space.s)); Text(stringResource(R.string.compare_identity), style = MaterialTheme.typography.bodyMedium)
-            }
-            Text(stringResource(R.string.save_view_as), color = Muted)
-            ChoiceChips(listOf(ReferenceView.PRIMARY, ReferenceView.FULL_BODY, ReferenceView.PORTRAIT, ReferenceView.SIDE, ReferenceView.BACK), view, { viewLabel(it) }) { view = it }
-            GoldButton(stringResource(R.string.use_this_view), Modifier.fillMaxWidth().testTag("use_this_view"), enabled = holder != null) {
-                val bmp = holder?.snapshot()
-                if (bmp == null) { error = "—"; return@GoldButton }
-                scope.launchUi {
-                    try {
-                        val f = withContext(Dispatchers.IO) { File.createTempFile("snap", ".png", graph.context.cacheDir).also { out -> out.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
-                        graph.characters.addSnapshot(c.id, f, view); f.delete()
-                        info = addedMsg
-                    } catch (e: Exception) { error = e.message ?: e.toString() }
-                }
             }
             if (draft != null) GoldButton(stringResource(R.string.use_this_model), Modifier.fillMaxWidth().testTag("use_model_draft")) { confirmUse = true }
             model.report?.let { r ->

@@ -1,5 +1,8 @@
 package studio.unwritten.core.character
 
+import studio.unwritten.core.model.CharacterExpression
+import studio.unwritten.core.model.CharacterPose
+
 import kotlinx.serialization.Serializable
 import studio.unwritten.core.channels.CharacterReference
 import studio.unwritten.core.channels.ImageProcessor
@@ -111,6 +114,8 @@ data class LibraryCharacter(
     val identity: CharacterIdentity? = null,
     /** Another character whose locked identity this one follows (e.g. a 3D character made from THE UNWRITTEN 2D). */
     val identitySource: String? = null,
+    /** The 2D cut-out rig made from the user's layered artwork, if any (files under `rig/`). */
+    val rig: CharacterRig? = null,
 ) {
     val approved: CharacterVersion? get() = versions.firstOrNull { it.version == activeVersion }
     /** The approved version locked as the source of truth, while the identity is locked. */
@@ -704,5 +709,145 @@ class CharacterLibrary(
             CharacterImage(r.view, "versions/v1/${dst.name}", r.width, r.height, r.hasAlpha, sha256Hex(dst.readBytes()))
         }
         return update(c.id) { it.copy(versions = listOf(CharacterVersion(1, draftId, System.currentTimeMillis(), DraftRecipe(DraftStyle.ORIGINAL, note = "Migrated from the channel's uploaded image"), imgs)), activeVersion = 1) }
+    }
+
+    // ------------------------------------------------------------------ 2D cut-out rig (Phase E)
+
+    private fun rigDir(id: String) = File(dir(id), "rig")
+
+    private fun pngBytes(p: Pixels, scratch: File): ByteArray { pixels.writePng(p, scratch); return scratch.readBytes().also { scratch.delete() } }
+
+    /** The image the rig is compared with: the locked identity's approved image, else this character's approved one. */
+    private fun rigReference(c: LibraryCharacter): Pair<Pixels?, List<PaletteColor>> {
+        val eff = effectiveIdentity(c)
+        val (owner, version, palette) = if (eff != null) Triple(eff.first, eff.first.versions.firstOrNull { it.version == eff.second.current.approvedVersion }, eff.second.current.palette)
+            else Triple(c, c.approved, emptyList())
+        val img = version?.images?.let { imgs -> imgs.firstOrNull { it.view == studio.unwritten.core.channels.ReferenceView.PRIMARY } ?: imgs.firstOrNull() }
+        return img?.let { pixels.read(File(dir(owner.id), it.file), 1024) } to palette
+    }
+
+    /**
+     * Imports layered artwork (OpenRaster, or a ZIP of PNG layers) as this character's cut-out rig. The uploaded
+     * file is kept byte for byte; parts are rigged automatically from their names and compared with the locked
+     * identity. The rig is not used in videos until the user confirms it. Replacing an existing rig needs
+     * [replaceConfirmed].
+     */
+    fun importRig(id: String, input: InputStream, sourceName: String, replaceConfirmed: Boolean = false, now: Long = System.currentTimeMillis()): LibraryCharacter {
+        val c = require(id)
+        if (c.rig != null && !replaceConfirmed) throw CharacterException("This character already has a rig; confirm to replace it", "rig_exists")
+        val staging = File(dir(id), "rig.new").apply { deleteRecursively(); mkdirs() }
+        try {
+            val e = ext(sourceName, "zip").let { if (it == "ora") "ora" else "zip" }
+            val src = File(staging, "source.$e")
+            try { copyChecked(input, src, 200L * 1024 * 1024) } catch (ex: CharacterException) { throw CharacterException("The layer file is larger than 200 MB", "rig_too_large") }
+            val scratch = File(staging, "decode.tmp")
+            val file = src.inputStream().buffered().use { s ->
+                Rigging.readLayers(s) { bytes -> scratch.writeBytes(bytes); pixels.read(scratch, Rigging.MAX_CANVAS).also { scratch.delete() } }
+            }
+            val layers = file.layers
+            var rig = Rigging.autoRig("rig_" + token(), now, sourceName, file.width, file.height, layers)
+            // an ORA exported by this app carries its joints, poses and expressions
+            file.rigJson?.let { j -> runCatching { StudioJson.decodeFromString(CharacterRig.serializer(), j) }.getOrNull() }?.let { rig = Rigging.restoreFrom(rig, it) }
+            File(staging, "parts").mkdirs()
+            rig.parts.forEachIndexed { i, p -> pixels.writePng(layers[i].pixels, File(staging, p.file)) }
+            val parts = rig.parts.mapIndexed { i, p -> p.id to layers[i].pixels }.toMap()
+            val (refPx, palette) = rigReference(c)
+            rig = rig.copy(identity = identityLinkFor(c), validation = Rigging.validate(rig, parts, refPx, palette))
+            val target = rigDir(id)
+            val old = File(dir(id), "rig.old").apply { deleteRecursively() }
+            if (target.exists() && !target.renameTo(old)) throw CharacterException("Could not replace the rig")
+            if (!staging.renameTo(target)) { old.renameTo(target); throw CharacterException("Could not store the rig") }
+            val saved = update(id) { it.copy(rig = rig) }
+            old.deleteRecursively()
+            return saved
+        } finally { staging.deleteRecursively() }
+    }
+
+    fun requireRig(c: LibraryCharacter) = c.rig ?: throw CharacterException("This character has no rig", "rig_missing")
+
+    fun rigFile(c: LibraryCharacter, p: RigPart) = File(rigDir(c.id), p.file)
+
+    /** Part images at full resolution, by part id. */
+    fun rigParts(c: LibraryCharacter): Map<String, Pixels> = requireRig(c).parts.mapNotNull { p -> pixels.read(rigFile(c, p), Rigging.MAX_CANVAS)?.let { p.id to it } }.toMap()
+
+    private fun updateRig(id: String, f: (CharacterRig) -> CharacterRig) = update(id) { c -> c.copy(rig = f(requireRig(c)).copy(updatedAt = System.currentTimeMillis())) }
+
+    /** Changes a part's joint: pivot, parent and rotation limits. A parent that would make a loop is refused. */
+    fun editRigPart(id: String, partId: String, pivotX: Float, pivotY: Float, parent: String?, minAngle: Float, maxAngle: Float) = updateRig(id) { rig ->
+        val byId = rig.parts.associateBy { it.id }
+        if (partId !in byId) throw CharacterException("Part not found", "rig_part_missing")
+        if (parent != null) {
+            if (parent !in byId) throw CharacterException("Part not found", "rig_part_missing")
+            var cur: String? = parent; var n = 0
+            while (cur != null && n++ <= rig.parts.size) { if (cur == partId) throw CharacterException("A part cannot be attached to itself or its own children", "rig_parent_loop"); cur = byId[cur]?.parent }
+        }
+        val lo = minAngle.coerceIn(-180f, 180f); val hi = maxAngle.coerceIn(-180f, 180f)
+        if (lo > hi) throw CharacterException("The lower limit is above the upper limit", "rig_bad_limits")
+        rig.copy(parts = rig.parts.map { if (it.id == partId) it.copy(pivotX = pivotX, pivotY = pivotY, parent = parent, minAngle = lo, maxAngle = hi) else it })
+    }
+
+    /** Saves a pose (replacing one with the same name); angles are kept within each part's limits. */
+    fun saveRigPose(id: String, pose: RigPose) = updateRig(id) { rig ->
+        val name = pose.name.trim().ifBlank { throw CharacterException("A pose needs a name", "name_required") }
+        rig.copy(poses = rig.poses.filterNot { it.name.equals(name, true) } + RigPose(name, Rigging.clamp(rig, pose.angles)))
+    }
+
+    fun deleteRigPose(id: String, name: String) = updateRig(id) { it.copy(poses = it.poses.filterNot { p -> p.name.equals(name, true) }) }
+
+    /** Saves an expression: one variant per group, each of which must exist. */
+    fun saveRigExpression(id: String, expression: RigExpression) = updateRig(id) { rig ->
+        val name = expression.name.trim().ifBlank { throw CharacterException("An expression needs a name", "name_required") }
+        for ((g, v) in expression.variants) if (rig.groups[g]?.none { it.variant == v } != false) throw CharacterException("Unknown variant $g=$v", "rig_variant_missing")
+        rig.copy(expressions = rig.expressions.filterNot { it.name.equals(name, true) } + RigExpression(name, expression.variants))
+    }
+
+    fun deleteRigExpression(id: String, name: String) = updateRig(id) { it.copy(expressions = it.expressions.filterNot { e -> e.name.equals(name, true) }) }
+
+    /** Compares the rig again with the current identity (after the identity was revised). */
+    fun revalidateRig(id: String): LibraryCharacter {
+        val c = require(id); val rig = requireRig(c)
+        val (refPx, palette) = rigReference(c)
+        return updateRig(id) { it.copy(identity = identityLinkFor(c), validation = Rigging.validate(rig, rigParts(c), refPx, palette)) }
+    }
+
+    /**
+     * Uses the rig (or stops using it) for the presenter in new videos. Turning it on is an explicit user decision
+     * ([confirmedByUser]) and needs an approved version; existing projects keep what they were made with.
+     */
+    fun setRigInVideos(id: String, use: Boolean, confirmedByUser: Boolean = false) = updateRig(id) { rig ->
+        if (use && !confirmedByUser) throw CharacterException("Using the rig in videos requires confirmation", "confirmation_required")
+        if (use && require(id).approved == null) throw CharacterException("Approve a version of the character first", "rig_needs_approval")
+        rig.copy(useInVideos = use)
+    }
+
+    /** Removes the rig and its files. The uploaded artwork is part of it, so this needs confirmation. */
+    fun removeRig(id: String, confirmedByUser: Boolean): LibraryCharacter {
+        if (!confirmedByUser) throw CharacterException("Removing the rig requires confirmation", "confirmation_required")
+        requireRig(require(id))
+        val c = update(id) { it.copy(rig = null) }
+        rigDir(id).deleteRecursively()
+        return c
+    }
+
+    fun rigJson(rig: CharacterRig) = StudioJson.encodeToString(CharacterRig.serializer(), rig)
+
+    /** OpenRaster export of the rig (layers, merged image, thumbnail and the rig description). */
+    fun exportRigOra(id: String, out: java.io.OutputStream) {
+        val c = require(id); val rig = requireRig(c); val parts = rigParts(c)
+        val scratch = File(dir(id), "export.tmp")
+        Rigging.writeOra(rig, { p -> rigFile(c, p).readBytes() }, { px -> pngBytes(px, scratch) }, parts, rigJson(rig), out)
+    }
+
+    /** PNG image sequence of a pose and expression (with talking and blinking); returns the frame count. */
+    fun exportRigSequence(id: String, pose: CharacterPose, expression: CharacterExpression, out: java.io.OutputStream, seconds: Double = 2.0, fps: Int = 24, maxHeight: Int = 1080): Int {
+        val c = require(id); val rig = requireRig(c); val parts = rigParts(c)
+        val scratch = File(dir(id), "export.tmp")
+        return Rigging.writeSequence(rig, parts, pose, expression, { px -> pngBytes(px, scratch) }, out, seconds, fps, maxHeight)
+    }
+
+    /** A rendered preview of the rig in [state] (software compositor), reduced to at most [maxDim]. */
+    fun renderRig(id: String, state: RigState, maxDim: Int = 1024): Pixels {
+        val c = require(id); val rig = requireRig(c)
+        return Rigging.render(rig, rigParts(c), state, minOf(1f, maxDim.toFloat() / maxOf(rig.canvasWidth, rig.canvasHeight)))
     }
 }

@@ -120,7 +120,7 @@ jobs:
     # Instrumented tests on an Android emulator: Compose UI, channels, image import, migration,
     # Android TTS detection/synthesis and Kokoro (54 speakers) with the real model.
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 110
     steps:
       - name: Free disk space (the emulator needs ~8 GB)
         run: |
