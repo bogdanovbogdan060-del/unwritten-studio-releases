@@ -29,6 +29,7 @@ import com.google.android.filament.Renderer
 import com.google.android.filament.View
 import com.google.android.filament.android.UiHelper
 import com.google.android.filament.utils.ModelViewer
+import com.google.android.filament.utils.Manipulator
 import com.google.android.filament.utils.Utils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,6 +42,8 @@ import studio.unwritten.core.character.ModelFiles
 import studio.unwritten.core.character.ModelFormat
 import studio.unwritten.core.character.CharacterModel
 import studio.unwritten.core.character.ModelOrigin
+import studio.unwritten.core.character.ModelAnalysis
+import androidx.compose.foundation.horizontalScroll
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -91,13 +94,25 @@ internal object StudioLook {
             .irradiance(2, sh)
             .intensity(EXPOSURE_INVERSE)
             .build(engine)
-        // Key light: from the upper front instead of straight down, so faces and the front of the body are lit.
+        light(engine, viewer, LightPreset.STUDIO)
+    }
+
+    /**
+     * Lighting presets for reviewing a model. Studio: key light from the upper front (faces and the front of the
+     * body lit). Soft: weaker, higher key with more ambient light. Rim: light from behind to check the silhouette.
+     * Flat: ambient light only, to judge texture colours without shading. Unlit models look the same in all of them.
+     */
+    fun light(engine: Engine, viewer: ModelViewer, preset: LightPreset) {
+        val (dir, key, ambient) = when (preset) {
+            LightPreset.STUDIO -> Triple(floatArrayOf(-0.35f, -0.70f, -0.62f), 60_000f, 1f)
+            LightPreset.SOFT -> Triple(floatArrayOf(-0.20f, -0.85f, -0.50f), 25_000f, 1.35f)
+            LightPreset.RIM -> Triple(floatArrayOf(0.55f, -0.35f, 0.75f), 90_000f, 0.55f)
+            LightPreset.FLAT -> Triple(floatArrayOf(0f, -1f, 0f), 0f, 1.6f)
+        }
+        viewer.scene.indirectLight?.intensity = EXPOSURE_INVERSE * ambient
         val lm = engine.lightManager
         val li = lm.getInstance(viewer.light)
-        if (li != 0) {
-            lm.setDirection(li, -0.35f, -0.70f, -0.62f)
-            lm.setIntensity(li, 60_000f)
-        }
+        if (li != 0) { lm.setDirection(li, dir[0], dir[1], dir[2]); lm.setIntensity(li, key) }
     }
 
     /** Studio environment: brighter above, a neutral horizon, darker below. */
@@ -128,15 +143,43 @@ internal object StudioLook {
     }
 }
 
+enum class LightPreset { STUDIO, SOFT, RIM, FLAT }
+/** Fixed review angles: the model turns about its vertical axis in front of the reset camera. */
+enum class CameraView(val degrees: Float) { FRONT(0f), THREE_QUARTER(-35f), SIDE(-90f), BACK(180f) }
+
 /** Live Filament view of a glTF/GLB/VRM model: one finger rotates, two fingers zoom and move. */
 private class ModelView(val texture: TextureView, file: File, format: ModelFormat) {
     // Filament starts every device at FEATURE_LEVEL_1 unless asked for more; use what the GPU really supports.
     // (Reading activeFeatureLevel alone made every phone look like a weak GPU.)
     private val engine = Engine.create().also { e -> runCatching { e.setActiveFeatureLevel(e.supportedFeatureLevel) } }
     private val ui = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply { isOpaque = false }
-    val viewer = ModelViewer(texture, engine, ui)
+    // The same orbit camera ModelViewer makes by default, kept here so the review angles can reset it.
+    private val manipulator = Manipulator.Builder().targetPosition(0f, 0f, -4f)
+        .viewport(maxOf(1, texture.width), maxOf(1, texture.height)).build(Manipulator.Mode.ORBIT)
+    val viewer = ModelViewer(texture, engine, ui, manipulator)
+    /** Root transform after fitting the model into the unit cube (centred at 0, 0, -4). */
+    private val fitted = FloatArray(16)
+    val animationNames: List<String>
+    @Volatile var animation = -1
+    @Volatile var playing = false
+    private var animTime = 0f
+    private var lastFrame = 0L
     private val frame = object : Choreographer.FrameCallback {
-        override fun doFrame(t: Long) { if (running) { Choreographer.getInstance().postFrameCallback(this); viewer.render(t) } }
+        override fun doFrame(t: Long) {
+            if (!running) return
+            Choreographer.getInstance().postFrameCallback(this)
+            val dt = if (lastFrame == 0L) 0f else ((t - lastFrame) / 1e9f).coerceIn(0f, 0.1f)
+            lastFrame = t
+            val a = viewer.animator
+            val i = animation
+            if (a != null && i in 0 until a.animationCount) {
+                if (playing) animTime += dt
+                val d = a.getAnimationDuration(i)
+                a.applyAnimation(i, if (d > 0f) animTime % d else 0f)
+                a.updateBoneMatrices()
+            }
+            viewer.render(t)
+        }
     }
     @Volatile private var running = false
 
@@ -156,12 +199,32 @@ private class ModelView(val texture: TextureView, file: File, format: ModelForma
         val buf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).put(bytes).also { it.rewind() }
         if (format == ModelFormat.GLTF) viewer.loadModelGltf(buf) { null } else viewer.loadModelGlb(buf)
         viewer.transformToUnitCube()
+        viewer.asset?.let { asset -> val tm = engine.transformManager; tm.getTransform(tm.getInstance(asset.root), fitted) }
+        animationNames = viewer.animator?.let { a -> (0 until a.animationCount).map { a.getAnimationName(it).orEmpty() } }.orEmpty()
     }
 
-    fun start() { if (!running) { running = true; Choreographer.getInstance().postFrameCallback(frame) } }
+    fun start() { if (!running) { running = true; lastFrame = 0L; Choreographer.getInstance().postFrameCallback(frame) } }
     fun stop() { running = false; Choreographer.getInstance().removeFrameCallback(frame) }
     /** The current view, with a transparent background, as shown on screen. */
     fun snapshot(): Bitmap? = texture.bitmap
+
+    fun setLight(p: LightPreset) = StudioLook.light(engine, viewer, p)
+
+    /** Resets the camera and turns the model to a review angle (about its centre). */
+    fun setCamera(v: CameraView) {
+        manipulator.jumpToBookmark(manipulator.homeBookmark)
+        val asset = viewer.asset ?: return
+        val r = Math.toRadians(v.degrees.toDouble()); val c = kotlin.math.cos(r).toFloat(); val sn = kotlin.math.sin(r).toFloat()
+        // T(0,0,-4) · Ry · T(0,0,4), column-major
+        val turn = floatArrayOf(c, 0f, -sn, 0f, 0f, 1f, 0f, 0f, sn, 0f, c, 0f, 4f * sn, 0f, -4f + 4f * c, 1f)
+        val out = FloatArray(16)
+        android.opengl.Matrix.multiplyMM(out, 0, turn, 0, fitted, 0)
+        val tm = engine.transformManager
+        tm.setTransform(tm.getInstance(asset.root), out)
+    }
+
+    /** Plays animation [i] from its start (or stops with -1). */
+    fun play(i: Int) { animation = i; animTime = 0f; playing = i >= 0; if (i < 0) viewer.animator?.resetBoneMatrices() }
 }
 
 /**
@@ -182,7 +245,22 @@ fun ModelViewerScreen(graph: AppGraph, id: String, draftId: String? = null, back
     var info by remember { mutableStateOf<String?>(null) }
     var view by remember { mutableStateOf(ReferenceView.PRIMARY) }
     val addedMsg = stringResource(R.string.snapshot_added)
+    var camera by remember { mutableStateOf(CameraView.FRONT) }
+    var light by remember { mutableStateOf(LightPreset.STUDIO) }
+    var playing by remember { mutableStateOf(-1) }
+    var compare by remember { mutableStateOf(false) }
+    var analysis by remember { mutableStateOf<ModelAnalysis?>(null) }
     DisposableEffect(Unit) { onDispose { holder?.stop() } }
+    // The image the model is compared against: the locked identity it follows (or its own), else the approved version.
+    val identityImage = c?.let { ch ->
+        val src = ch.identitySource?.let { sid -> items.firstOrNull { it.id == sid } } ?: ch
+        val v = src.lockedVersion ?: src.activeVersion
+        src.versions.firstOrNull { it.version == v }?.images?.firstOrNull()?.let { src to it.file }
+    }
+    LaunchedEffect(model?.file) {
+        analysis = null
+        if (c != null && model != null) analysis = runCatching { graph.characters.analyzeModel(graph.characters.file(c, model.file)) }.getOrNull()
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = Space.s, vertical = Space.xs), verticalAlignment = Alignment.CenterVertically) {
@@ -202,12 +280,34 @@ fun ModelViewerScreen(graph: AppGraph, id: String, draftId: String? = null, back
                     } catch (t: Throwable) { error = t.message ?: t.toString() }
                 }
             }, modifier = Modifier.fillMaxSize())
+            if (compare && identityImage != null) Box(Modifier.align(Alignment.TopStart).padding(Space.s).testTag("identity_overlay")) {
+                CharImage(graph, identityImage.first, identityImage.second, 120.dp, stringResource(R.string.compare_identity))
+            }
         }
         // Controls get a fixed share of the height: the 3D surface keeps one size for the whole session (messages
         // appearing below it never resize the GPU surface while it renders) and keeps most of the screen.
         Column(Modifier.height(controlsMax).verticalScroll(rememberScrollState()).padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.s)) {
             Text(stringResource(R.string.viewer_hint), color = Muted, style = MaterialTheme.typography.bodyMedium)
             ErrorText(error); SuccessText(info)
+            if (model.origin == ModelOrigin.GENERATED) Text(stringResource(R.string.proxy_label), color = GoldLight, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("proxy_label"))
+            Text(stringResource(R.string.camera_view), color = Muted)
+            ChoiceChips(CameraView.entries, camera, { stringResource(cameraLabel(it)) }) { camera = it; holder?.setCamera(it) }
+            Text(stringResource(R.string.lighting), color = Muted)
+            ChoiceChips(LightPreset.entries, light, { stringResource(lightLabel(it)) }) { light = it; holder?.setLight(it) }
+            val names = holder?.animationNames.orEmpty()
+            if (names.isNotEmpty()) {
+                Text(stringResource(R.string.animations), color = Muted)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    names.forEachIndexed { i, n ->
+                        FilterChip(playing == i, { playing = if (playing == i) -1 else i; holder?.play(playing) },
+                            label = { Text((if (playing == i) "❚❚ " else "▶ ") + n.ifBlank { stringResource(R.string.animation_n, i + 1) }) }, modifier = Modifier.testTag("animation_$i"))
+                    }
+                }
+            }
+            if (identityImage != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(compare, { compare = it }, Modifier.testTag("compare_identity"), colors = SwitchDefaults.colors(checkedThumbColor = OnAccent, checkedTrackColor = Gold))
+                Spacer(Modifier.width(Space.s)); Text(stringResource(R.string.compare_identity), style = MaterialTheme.typography.bodyMedium)
+            }
             Text(stringResource(R.string.save_view_as), color = Muted)
             ChoiceChips(listOf(ReferenceView.PRIMARY, ReferenceView.FULL_BODY, ReferenceView.PORTRAIT, ReferenceView.SIDE, ReferenceView.BACK), view, { viewLabel(it) }) { view = it }
             GoldButton(stringResource(R.string.use_this_view), Modifier.fillMaxWidth().testTag("use_this_view"), enabled = holder != null) {
@@ -226,6 +326,7 @@ fun ModelViewerScreen(graph: AppGraph, id: String, draftId: String? = null, back
                 KeyValue(stringResource(R.string.format), stringResource(if (r.method == "silhouette_hull") R.string.method_silhouette_hull else R.string.method_front_inflation))
                 Text(stringResource(R.string.triangles_n, r.triangles), color = Muted, style = MaterialTheme.typography.bodyMedium)
             }
+            analysis?.let { ModelReportCard(it) }
             Text(stringResource(R.string.model_video_limit), color = Muted, style = MaterialTheme.typography.bodyMedium)
         }
         }
@@ -238,3 +339,12 @@ fun ModelViewerScreen(graph: AppGraph, id: String, draftId: String? = null, back
     }
 }
 
+
+internal fun cameraLabel(v: CameraView) = when (v) {
+    CameraView.FRONT -> R.string.cam_front; CameraView.THREE_QUARTER -> R.string.cam_three_quarter
+    CameraView.SIDE -> R.string.cam_side; CameraView.BACK -> R.string.cam_back
+}
+internal fun lightLabel(p: LightPreset) = when (p) {
+    LightPreset.STUDIO -> R.string.light_studio; LightPreset.SOFT -> R.string.light_soft
+    LightPreset.RIM -> R.string.light_rim; LightPreset.FLAT -> R.string.light_flat
+}

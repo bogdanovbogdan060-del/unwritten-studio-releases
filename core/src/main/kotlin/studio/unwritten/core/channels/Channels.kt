@@ -47,7 +47,12 @@ data class CharacterReference(
     val hasAlpha: Boolean,
     val addedAt: Long,
     val sourceName: String = "",
-)
+    /** A snapshot of the character's 3D model (derived material, not an original drawing). */
+    val fromModel: Boolean = false,
+) {
+    /** Snapshots made before [fromModel] was recorded are recognised by the name the app gave them. */
+    val isModelSnapshot get() = fromModel || sourceName == "3d-snapshot.png"
+}
 
 @Serializable
 data class ChannelCharacter(

@@ -102,7 +102,11 @@ class AppUiTest {
         Regex("""text="([^"]+)"[^>]*?clickable="(\w+)"[^>]*?bounds="([^"]+)"""").findAll(out.toString()).map { "${it.groupValues[1]}|${it.groupValues[2]}|${it.groupValues[3]}" }
             .joinToString(" ; ").chunked(3000).forEach { android.util.Log.e("UI-TEST", "hierarchy: $it") }
     }.onFailure { android.util.Log.e("UI-TEST", "hierarchy dump failed: $it") }
-    private fun logged(name: String, body: () -> Unit) = try { body() } catch (t: Throwable) { android.util.Log.e("UI-TEST", "FAILED $name: $t", t); throw t }
+    private fun logged(name: String, body: () -> Unit) = try { body() } catch (t: Throwable) {
+        android.util.Log.e("UI-TEST", "FAILED $name: $t", t)
+        shot("FAILED_" + name.replace(Regex("[^A-Za-z0-9]+"), "_")) // what was on screen, for the report
+        throw t
+    }
 
     private fun launch() {
         val i = Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -280,7 +284,8 @@ class AppUiTest {
         assertTrue("identity locked", waitFor { graph.characters.library.require(c.id).lockedVersion == 1 })
         reveal(By.res("identity_status"))
         step("verify")
-        assertTrue("files checked", tapUntil("verify_identity") { device.hasObject(contains("identity files are unchanged")) })
+        // the result appears below the button, which can be at the bottom edge of the screen: scroll to it
+        assertTrue("files checked", tapUntil("verify_identity") { runCatching { reveal(By.res("identity_verify_result"), swipes = 3) }; device.hasObject(contains("identity files are unchanged")) })
         assertEquals("the version in use is unchanged", 1, graph.characters.library.require(c.id).activeVersion)
         shot("studio_identity_locked")
         step("draft quality")
@@ -289,6 +294,45 @@ class AppUiTest {
         shot("studio_draft_quality")
         reveal(By.res("export_package")); shot("studio_export_package")
         device.pressBack()
+        step("done")
+    }
+
+    /** Phase D: approving a new draft of a locked identity goes through the review (checklist, palette, side by side). */
+    @Test fun identityReviewBeforeApproval() = logged("identity review") {
+        val ws = workspace("Review ID WS ${System.currentTimeMillis() % 100000}")
+        val c = runBlocking {
+            val c = graph.characters.create("UI Reviewed", CharacterKind.TWO_D, ws.id)
+            val f = File(inst.targetContext.cacheDir, "ui_review.png")
+            val b = android.graphics.Bitmap.createBitmap(300, 450, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(b).apply { drawColor(android.graphics.Color.WHITE); drawRect(90f, 150f, 210f, 420f, android.graphics.Paint().apply { color = android.graphics.Color.rgb(212, 175, 55) }) }
+            f.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            graph.characters.addReference(c.id, Uri.fromFile(f), studio.unwritten.core.channels.ReferenceView.PRIMARY)
+            graph.characters.approve(c.id, graph.characters.generateDraft(c.id, studio.unwritten.core.character.DraftRecipe()).drafts.single().id)
+            graph.characters.lockIdentity(c.id)
+            graph.characters.setPalette(c.id, listOf(studio.unwritten.core.character.PaletteColor("Gold", 0xD4AF37)))
+            graph.characters.setChecklist(c.id, listOf("Gold body", "White background removed"))
+            graph.characters.generateDraft(c.id, studio.unwritten.core.character.DraftRecipe(studio.unwritten.core.character.DraftStyle.STICKER))
+        }
+        nav("Characters")
+        tapC("UI Reviewed")
+        step("open review")
+        // the newest draft is listed first; its Approve button opens the review
+        retry { settledClick(reveal(exact("Approve"))) }
+        need(By.res("identity_review"))
+        assertFalse("approve disabled until the checklist is confirmed", device.findObject(By.res("review_approve")).isEnabled)
+        val match = need(By.res("palette_match")).text
+        assertTrue("palette checked: $match", match.contains("Gold") && match.contains("exact"))
+        shot("review_dialog")
+        device.findObject(By.res("review_check_0")).click(); device.findObject(By.res("review_check_1")).click()
+        assertTrue("approve enabled", waitFor { device.findObject(By.res("review_approve"))?.isEnabled == true })
+        device.findObject(By.res("review_approve")).click()
+        assertTrue("approved with the review", waitFor { graph.characters.library.require(c.id).versions.size == 2 })
+        val v = graph.characters.library.require(c.id).versions.last()
+        assertEquals(listOf(true, true), v.review!!.checklist.map { it.confirmed })
+        assertEquals(1, graph.characters.library.require(c.id).activeVersion)
+        device.pressBack()
+        need(contains("Characters of “${ws.name}”"))
+        shot("library_badges")
         step("done")
     }
 
@@ -335,6 +379,50 @@ class AppUiTest {
         val median = lit.map { maxOf((it shr 16) and 255, (it shr 8) and 255, it and 255) }.sorted()[lit.size / 2]
         log("3D lit card median brightness $median")
         assertTrue("a lit model is lit, not black (median $median)", median in 50..250)
+        step("done")
+    }
+
+    /**
+     * Phase C review tools on the real renderer: Front and Back show the two sides of a red/blue card, an animation
+     * plays (the card's size changes over time), and the model report is shown.
+     */
+    @Test fun viewerReviewTools() = logged("3d review") {
+        val ws = workspace("Review WS ${System.currentTimeMillis() % 100000}")
+        val c = runBlocking {
+            val c = graph.characters.create("UI Review Card", CharacterKind.THREE_D, ws.id)
+            val f = File(inst.targetContext.cacheDir, "review_card.glb").apply { writeBytes(ReviewCard.glb()) }
+            graph.characters.importModel(c.id, Uri.fromFile(f))
+        }
+        nav("Characters")
+        tapC("UI Review Card")
+        reveal(By.res("model_report")); shot("studio_model_report")
+        assertTrue("3D viewer opened", tapUntil("open_3d_viewer") { viewerShown() })
+        Thread.sleep(3000)
+        fun snap(): IntArray {
+            val before = graph.characters.library.require(c.id).references.size
+            assertTrue("snapshot stored", tapUntil("use_this_view") { graph.characters.library.require(c.id).references.size > before })
+            val ch = graph.characters.library.require(c.id)
+            val b = android.graphics.BitmapFactory.decodeFile(graph.characters.file(ch, ch.references.last().originalFile).path) ?: error("snapshot does not decode")
+            return IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }
+        }
+        fun red(px: IntArray) = px.count { (it ushr 24) > 250 && (it shr 16 and 255) > 180 && (it and 255) < 80 }
+        fun blue(px: IntArray) = px.count { (it ushr 24) > 250 && (it and 255) > 180 && (it shr 16 and 255) < 80 }
+        step("front")
+        val front = snap(); log("review front: red ${red(front)} blue ${blue(front)}")
+        assertTrue("front shows the red side", red(front) > 1000 && blue(front) < red(front) / 20)
+        step("back")
+        tap("Back"); Thread.sleep(1500)
+        val back = snap(); log("review back: red ${red(back)} blue ${blue(back)}")
+        assertTrue("back view shows the blue side", blue(back) > 1000 && red(back) < blue(back) / 20)
+        shot("viewer_back")
+        tap("Front"); Thread.sleep(1000)
+        step("animation")
+        tapUntil("animation_0") { device.hasObject(contains("❚❚")) }
+        val areas = (1..4).map { Thread.sleep(450); red(snap()) }
+        log("review animation red areas $areas")
+        assertTrue("the animation changes the card over time: $areas", areas.max() > areas.min() * 1.3)
+        reveal(By.res("model_report")); shot("viewer_report")
+        device.pressBack(); revealWait(contains("3D model")); device.pressBack()
         step("done")
     }
 

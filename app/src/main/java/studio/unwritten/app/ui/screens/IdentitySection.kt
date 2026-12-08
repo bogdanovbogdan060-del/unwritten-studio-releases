@@ -19,6 +19,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.verticalScroll
 import studio.unwritten.app.AppGraph
 import studio.unwritten.app.R
 import studio.unwritten.app.ui.*
@@ -36,8 +39,85 @@ fun identityChangeLabel(c: IdentityChange) = stringResource(when (c) {
 @Composable
 fun IdentityLinkText(link: IdentityLink?, items: List<LibraryCharacter>) {
     if (link == null) return
-    val name = items.firstOrNull { it.id == link.characterId }?.name ?: "—"
-    Text(stringResource(R.string.identity_link, name, link.revision, link.approvedVersion), color = Muted, style = MaterialTheme.typography.labelSmall)
+    val owner = items.firstOrNull { it.id == link.characterId }
+    Text(stringResource(R.string.identity_link, owner?.name ?: "—", link.revision, link.approvedVersion), color = Muted, style = MaterialTheme.typography.labelSmall)
+    lineageWarning(link, owner)?.let { Text("⚠ " + it, color = GoldLight, style = MaterialTheme.typography.labelSmall, modifier = Modifier.testTag("stale_lineage")) }
+}
+
+/** Why [link] no longer describes the current identity, or null when it does. */
+@Composable
+fun lineageWarning(link: IdentityLink, owner: LibraryCharacter?): String? {
+    val ident = owner?.identity ?: return stringResource(R.string.lineage_identity_gone)
+    if (!ident.locked) return stringResource(R.string.lineage_unlocked)
+    val cur = ident.current
+    if (cur.approvedVersion != link.approvedVersion) return stringResource(R.string.lineage_version_changed, cur.approvedVersion)
+    if (cur.revision != link.revision) return stringResource(R.string.lineage_revised, cur.revision)
+    return null
+}
+
+/** True when something of [c] was made from an older state of its identity. */
+fun hasStaleLineage(c: LibraryCharacter, items: List<LibraryCharacter>): Boolean {
+    val links = listOfNotNull(c.model?.identity, c.approved?.identity)
+    return links.any { l -> val o = items.firstOrNull { it.id == l.characterId }?.identity; o == null || !o.locked || o.current.revision != l.revision }
+}
+
+/**
+ * Identity review before approval: the draft beside the locked identity, every checklist point to confirm, and how
+ * the exact palette matches the draft (CIEDE2000). Approve is enabled only when every point is confirmed.
+ */
+@Composable
+fun IdentityReviewDialog(data: DraftReviewData, draftFile: java.io.File, onDismiss: () -> Unit, onApprove: (IdentityReview) -> Unit) {
+    var checked by remember(data) { mutableStateOf(data.revision.checklist.associateWith { false }) }
+    val all = checked.values.all { it }
+    AlertDialog(onDismissRequest = onDismiss, containerColor = Charcoal, titleContentColor = Ivory, textContentColor = Ivory,
+        title = { Text(stringResource(R.string.review_title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()).testTag("identity_review"), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                Text(stringResource(R.string.review_explain, data.identityOwner.name, data.revision.approvedVersion, data.revision.revision), color = Muted, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        FileImage(data.identityImages.firstOrNull(), 120.dp, stringResource(R.string.review_identity)); Text(stringResource(R.string.review_identity), style = MaterialTheme.typography.labelSmall, color = Muted)
+                    }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        FileImage(draftFile, 120.dp, stringResource(R.string.review_draft)); Text(stringResource(R.string.review_draft), style = MaterialTheme.typography.labelSmall, color = Muted)
+                    }
+                }
+                if (data.revision.checklist.isNotEmpty()) {
+                    Text(stringResource(R.string.identity_checklist), style = MaterialTheme.typography.titleSmall)
+                    data.revision.checklist.forEachIndexed { i, item ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked[item] == true, { on -> checked = checked + (item to on) }, Modifier.testTag("review_check_$i"), colors = CheckboxDefaults.colors(checkedColor = Gold))
+                            Text(item, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+                if (data.palette.isNotEmpty()) {
+                    Text(stringResource(R.string.identity_palette), style = MaterialTheme.typography.titleSmall)
+                    data.palette.forEach { m ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                            Box(Modifier.size(18.dp).background(Color(m.argb), RoundedCornerShape(4.dp)).border(1.dp, Outline, RoundedCornerShape(4.dp)))
+                            val verdict = stringResource(when (m.verdict) { PaletteVerdict.EXACT -> R.string.palette_exact; PaletteVerdict.CLOSE -> R.string.palette_close; PaletteVerdict.MISSING -> R.string.palette_missing })
+                            Text("${m.name} · $verdict · ΔE %.1f · %.1f %%".format(m.deltaE, m.coveragePercent), style = MaterialTheme.typography.bodySmall,
+                                color = if (m.verdict == PaletteVerdict.MISSING) GoldLight else Ivory, modifier = Modifier.testTag("palette_match"))
+                        }
+                    }
+                    Text(stringResource(R.string.palette_explain), color = Muted, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton({ onApprove(IdentityReview(System.currentTimeMillis(), data.link, data.revision.checklist.map { ChecklistAnswer(it, checked[it] == true) }, data.palette)) },
+                enabled = all, modifier = Modifier.testTag("review_approve")) { Text(stringResource(R.string.approve), color = if (all) Gold else Muted) }
+        },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel), color = Ivory) } })
+}
+
+@Composable
+private fun FileImage(file: java.io.File?, size: androidx.compose.ui.unit.Dp, label: String) {
+    val bmp = rememberFileBitmap(file, 512)
+    Checker(Modifier.size(size).clip(RoundedCornerShape(12.dp)).border(1.dp, Outline, RoundedCornerShape(12.dp))) {
+        bmp?.let { androidx.compose.foundation.Image(it.asImageBitmap(), label, Modifier.fillMaxSize().padding(4.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
+    }
 }
 
 /** Locked, lockable (an approved version), following another identity, or able to follow one in the same channel. */
@@ -89,8 +169,10 @@ fun IdentitySection(graph: AppGraph, c: LibraryCharacter, items: List<LibraryCha
                 TextButton({ run { check = graph.characters.verifyIdentity(c.id) } }, enabled = !busy, modifier = Modifier.testTag("verify_identity")) { Text(stringResource(R.string.identity_verify), color = Gold) }
             }
             check?.let { r ->
-                if (r.ok) SuccessText(stringResource(R.string.identity_verify_ok, r.checkedFiles))
-                else { ErrorText(stringResource(R.string.identity_verify_problems, r.problems.size, r.checkedFiles)); r.problems.take(8).forEach { Text(it, color = Danger, style = MaterialTheme.typography.labelSmall) } }
+                Column(Modifier.testTag("identity_verify_result")) {
+                    if (r.ok) SuccessText(stringResource(R.string.identity_verify_ok, r.checkedFiles))
+                    else { ErrorText(stringResource(R.string.identity_verify_problems, r.problems.size, r.checkedFiles)); r.problems.take(8).forEach { Text(it, color = Danger, style = MaterialTheme.typography.labelSmall) } }
+                }
             }
 
             // Exact palette

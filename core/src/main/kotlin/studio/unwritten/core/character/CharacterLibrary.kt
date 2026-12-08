@@ -26,7 +26,7 @@ data class CharacterImage(
 data class ImageSource(
     /** True when made from the uploaded original (full quality); false when from the reduced working copy. */
     val fromOriginal: Boolean,
-    /** Size of the decoded source before processing (orientation applied). */
+    /** Size of the source image (orientation applied): the uploaded original, or the working copy when that was used. */
     val sourceWidth: Int, val sourceHeight: Int,
     val cutout: CutoutReport? = null,
 )
@@ -37,7 +37,22 @@ data class CharacterDraft(val id: String, val createdAt: Long, val recipe: Draft
 
 /** An approved, frozen version. Its files are copies, so later drafts or reference changes never alter it. */
 @Serializable
-data class CharacterVersion(val version: Int, val draftId: String, val approvedAt: Long, val recipe: DraftRecipe, val images: List<CharacterImage>, val identity: IdentityLink? = null)
+data class CharacterVersion(
+    val version: Int, val draftId: String, val approvedAt: Long, val recipe: DraftRecipe, val images: List<CharacterImage>, val identity: IdentityLink? = null,
+    /** The identity review made before approval (checklist answers and palette match), when there was one. */
+    val review: IdentityReview? = null,
+)
+
+/** What the reviewer sees before approving a draft: the identity it is compared with and the palette match. */
+data class DraftReviewData(
+    /** The character whose locked identity applies (this one, or the one it follows). */
+    val identityOwner: LibraryCharacter,
+    val link: IdentityLink,
+    val revision: IdentityRevision,
+    /** Files of the locked version's images (absolute), to show side by side with the draft. */
+    val identityImages: List<File>,
+    val palette: List<PaletteMatch>,
+)
 
 @Serializable
 enum class ModelOrigin { IMPORTED, GENERATED }
@@ -58,6 +73,8 @@ data class ModelInput(
     val id: String, val view: TurnaroundView, val file: String, val width: Int, val height: Int, val sourceName: String,
     /** Set when the picture was cut out of a multi-view sheet; [sheetFile] keeps the uploaded sheet. */
     val sheetFile: String? = null, val addedAt: Long,
+    /** Background problems that affect the silhouette, found when the picture was added. */
+    val warnings: List<CutoutWarning> = emptyList(),
 )
 
 /** A generated 3D model awaiting review. Never used until the user approves it. */
@@ -219,7 +236,7 @@ class CharacterLibrary(
 
     private fun ext(name: String, fallback: String) = name.substringAfterLast('.', fallback).lowercase().filter { it.isLetterOrDigit() }.take(5).ifBlank { fallback }
 
-    fun addReference(id: String, input: InputStream, sourceName: String, view: ReferenceView): LibraryCharacter {
+    fun addReference(id: String, input: InputStream, sourceName: String, view: ReferenceView, fromModel: Boolean = false): LibraryCharacter {
         require(id)
         val refId = "ref_" + token()
         val refDir = File(dir(id), "references/$refId").apply { mkdirs() }
@@ -229,7 +246,7 @@ class CharacterLibrary(
         if (info.width < 64 || info.height < 64) { refDir.deleteRecursively(); throw CharacterException("The image is too small (minimum 64×64)", "image_too_small") }
         val w = images.makeWorkingCopy(original, File(refDir, "working.png"), WORKING_MAX)
         val ref = CharacterReference(refId, view, "references/$refId/${original.name}", "references/$refId/working.png",
-            sha256Hex(original.readBytes()), w.width, w.height, w.hasAlpha, System.currentTimeMillis(), sourceName.take(120))
+            sha256Hex(original.readBytes()), w.width, w.height, w.hasAlpha, System.currentTimeMillis(), sourceName.take(120), fromModel)
         return update(id) { it.copy(references = it.references + ref) }
     }
 
@@ -257,7 +274,9 @@ class CharacterLibrary(
         val draftId = "drf_" + token()
         val ddir = File(dir(id), "drafts/$draftId").apply { mkdirs() }
         val used = recipe.copy(engine = DraftRecipe.CURRENT_ENGINE)
-        val out = c.references.mapIndexed { i, ref ->
+        val drawings = c.references.filter { !it.isModelSnapshot }
+        val sources = if (recipe.includeModelSnapshots || drawings.isEmpty()) c.references else drawings
+        val out = sources.mapIndexed { i, ref ->
             // Full quality: the uploaded original (orientation applied), reduced only if larger than draftMax.
             // The working copy is the fallback for originals this device cannot decode at that size.
             val original = File(dir(id), ref.originalFile)
@@ -270,8 +289,12 @@ class CharacterLibrary(
             val p = result.pixels
             val f = File(ddir, "${i}_${ref.view.name.lowercase()}.png")
             pixels.writePng(p, f)
+            // The decoder may already reduce a large original; the recorded size is the original's own.
+            val size = if (fromOriginal) images.inspect(original)?.let { info ->
+                if ((info.width > info.height) != (decoded.width > decoded.height) && info.width != info.height) info.height to info.width else info.width to info.height
+            } ?: (decoded.width to decoded.height) else decoded.width to decoded.height
             CharacterImage(ref.view, "drafts/$draftId/${f.name}", p.width, p.height, p.argb.any { (it ushr 24) < 250 }, sha256Hex(f.readBytes()),
-                ImageSource(fromOriginal, decoded.width, decoded.height, result.report))
+                ImageSource(fromOriginal, size.first, size.second, result.report))
         }
         return update(id) { it.copy(drafts = it.drafts + CharacterDraft(draftId, System.currentTimeMillis(), used, out, identityLinkFor(it))) }
     }
@@ -285,9 +308,18 @@ class CharacterLibrary(
      * Approves one draft as a new version. It becomes the active one, except while the identity is locked: then
      * the locked version stays in use and switching is a separate, explicit [restoreVersion]. Earlier versions stay.
      */
-    fun approve(id: String, draftId: String): LibraryCharacter {
+    fun approve(id: String, draftId: String, review: IdentityReview? = null): LibraryCharacter {
         val c = require(id)
         val d = c.drafts.firstOrNull { it.id == draftId } ?: throw CharacterException("Draft not found")
+        // While a locked identity has a checklist, approval needs a review that confirms every point.
+        effectiveIdentity(c)?.let { (_, ident) ->
+            val items = ident.current.checklist
+            if (items.isNotEmpty()) {
+                val confirmed = review?.checklist?.filter { it.confirmed }?.map { it.item }?.toSet().orEmpty()
+                if (!items.all { it in confirmed } || review?.identity != identityLinkFor(c))
+                    throw CharacterException("Confirm every point of the identity checklist before approving", "identity_review_needed")
+            }
+        }
         val v = (c.versions.maxOfOrNull { it.version } ?: 0) + 1
         val vdir = File(dir(id), "versions/v$v").apply { mkdirs() }
         val imgs = d.images.map { img ->
@@ -295,8 +327,34 @@ class CharacterLibrary(
             File(dir(id), img.file).copyTo(dst, overwrite = true)
             img.copy(file = "versions/v$v/${dst.name}")
         }
-        return update(id) { it.copy(versions = it.versions + CharacterVersion(v, draftId, System.currentTimeMillis(), d.recipe, imgs, d.identity ?: identityLinkFor(it)),
+        return update(id) { it.copy(versions = it.versions + CharacterVersion(v, draftId, System.currentTimeMillis(), d.recipe, imgs, d.identity ?: identityLinkFor(it), review),
             activeVersion = if (it.lockedVersion != null) it.activeVersion else v) }
+    }
+
+    /** The locked identity that applies to [c]: its own, else the one it follows (only while locked). */
+    fun effectiveIdentity(c: LibraryCharacter): Pair<LibraryCharacter, CharacterIdentity>? {
+        c.identity?.takeIf { it.locked }?.let { return c to it }
+        val src = c.identitySource?.let { get(it) } ?: return null
+        return src.identity?.takeIf { it.locked }?.let { src to it }
+    }
+
+    /** Everything needed to review [draftId] against the locked identity; null when no identity applies. */
+    fun reviewData(id: String, draftId: String): DraftReviewData? {
+        val c = require(id)
+        val d = c.drafts.firstOrNull { it.id == draftId } ?: throw CharacterException("Draft not found")
+        val (owner, ident) = effectiveIdentity(c) ?: return null
+        val rev = ident.current
+        val link = identityLinkFor(c) ?: return null
+        val images = owner.versions.firstOrNull { it.version == rev.approvedVersion }?.images.orEmpty().map { File(dir(owner.id), it.file) }
+        val px = d.images.firstOrNull()?.let { pixels.read(File(dir(id), it.file), 1024) }
+        val palette = if (px == null) emptyList() else PaletteCheck.check(px, rev.palette)
+        return DraftReviewData(owner, link, rev, images, palette)
+    }
+
+    /** Whether [link] still describes the current state of its identity. */
+    fun lineage(link: IdentityLink): LineageStatus {
+        val ident = runCatching { get(link.characterId) }.getOrNull()?.identity
+        return LineageStatus(link, ident?.current?.revision, ident?.current?.approvedVersion, ident?.locked == true)
     }
 
     /**
@@ -392,7 +450,10 @@ class CharacterLibrary(
         val inId = "min_" + token()
         val f = File(dir(id), "model_inputs/$inId.png")
         pixels.writePng(px, f)
-        return ModelInput(inId, view, "model_inputs/${f.name}", px.width, px.height, sourceName.take(120), sheet, System.currentTimeMillis())
+        // The 3D silhouette comes from background removal, so its problems are shown on the picture.
+        val warnings = runCatching { Cutout.refined(px, 36, removeEnclosed = false).report?.warnings.orEmpty() }.getOrDefault(emptyList())
+            .filter { it != CutoutWarning.ENCLOSED_BACKDROP_REMOVED }
+        return ModelInput(inId, view, "model_inputs/${f.name}", px.width, px.height, sourceName.take(120), sheet, System.currentTimeMillis(), warnings)
     }
 
     /** Assigns a role to a picture; another picture holding that role becomes unused (one picture per role). */

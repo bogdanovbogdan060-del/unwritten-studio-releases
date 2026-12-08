@@ -33,7 +33,8 @@ class CharacterRepository(private val context: Context, val library: CharacterLi
     suspend fun removeReference(id: String, refId: String) = io { library.removeReference(id, refId).also { reloadNow() } }
     suspend fun generateDraft(id: String, recipe: DraftRecipe) = io { library.generateDraft(id, recipe).also { reloadNow() } }
     suspend fun deleteDraft(id: String, draftId: String) = io { library.deleteDraft(id, draftId).also { reloadNow() } }
-    suspend fun approve(id: String, draftId: String) = io { library.approve(id, draftId).also { reloadNow() } }
+    suspend fun approve(id: String, draftId: String, review: IdentityReview? = null) = io { library.approve(id, draftId, review).also { reloadNow() } }
+    suspend fun reviewData(id: String, draftId: String) = io { library.reviewData(id, draftId) }
     /** [confirmed]: the user confirmed using a version other than the locked identity. */
     suspend fun restoreVersion(id: String, v: Int, confirmed: Boolean = false) = io { library.restoreVersion(id, v, confirmed).also { reloadNow() } }
     suspend fun deleteVersion(id: String, v: Int) = io { library.deleteVersion(id, v).also { reloadNow() } }
@@ -57,6 +58,21 @@ class CharacterRepository(private val context: Context, val library: CharacterLi
     suspend fun setIdentitySource(id: String, sourceId: String?) = io { library.setIdentitySource(id, sourceId).also { reloadNow() } }
     /** Re-reads and hashes every identity file (can take a few seconds for large originals). */
     suspend fun verifyIdentity(id: String) = io { library.verifyIdentity(id) }
+    /** Model analysis (read-only). */
+    suspend fun analyzeModel(file: File) = io { studio.unwritten.core.character.ModelAnalyzer.analyze(file) }
+    /** Copies the model file byte for byte to a document the user chose and checks the copy's SHA-256. */
+    suspend fun exportModel(id: String, target: Uri): String = io {
+        val c = library.require(id)
+        val m = c.model ?: throw CharacterException("Character not found", "not_found")
+        val src = library.file(c, m.file)
+        val out = context.contentResolver.openOutputStream(target, "wt") ?: throw CharacterException("The selected file cannot be opened", "not_found")
+        out.use { o -> src.inputStream().use { it.copyTo(o) } }
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        context.contentResolver.openInputStream(target)?.use { s -> val b = ByteArray(1 shl 16); while (true) { val n = s.read(b); if (n < 0) break; md.update(b, 0, n) } }
+        val sha = md.digest().joinToString("") { "%02x".format(it) }
+        if (sha != studio.unwritten.core.util.sha256Hex(src.readBytes())) throw CharacterException("The package could not be checked after writing", "package_check_failed")
+        sha
+    }
     /** Writes the character package (zip) to a document the user chose, then re-reads it to check every file. */
     suspend fun exportPackage(id: String, target: Uri) = io {
         val c = library.require(id)
@@ -68,7 +84,7 @@ class CharacterRepository(private val context: Context, val library: CharacterLi
     }
 
     /** Adds a rendered view of the 3D model as a reference image (then usable for drafts and videos). */
-    suspend fun addSnapshot(id: String, png: File, view: ReferenceView) = io { png.inputStream().use { library.addReference(id, it, "3d-snapshot.png", view) }.also { reloadNow() } }
+    suspend fun addSnapshot(id: String, png: File, view: ReferenceView) = io { png.inputStream().use { library.addReference(id, it, "3d-snapshot.png", view, fromModel = true) }.also { reloadNow() } }
 
     fun file(c: LibraryCharacter, rel: String): File = library.file(c, rel)
 

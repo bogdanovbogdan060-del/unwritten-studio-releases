@@ -110,7 +110,12 @@ fun CharacterLibraryScreen(graph: AppGraph, open: (String) -> Unit) {
                         Text("${characterKindLabel(c)}${c.model?.let { " · " + stringResource(if (it.origin == ModelOrigin.GENERATED) R.string.origin_GENERATED else R.string.filter_imported) } ?: ""} · ${formatDate(c.createdAt)}", color = Muted, style = MaterialTheme.typography.bodyMedium)
                         Text(if (assigned.isEmpty()) stringResource(R.string.not_assigned) else assigned.joinToString { it.name }, color = Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (c.approved != null) StatusChip(stringResource(R.string.version_n, c.approved!!.version), Ok) else StatusChip(stringResource(R.string.draft), GoldLight)
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (c.approved != null) StatusChip(stringResource(R.string.version_n, c.approved!!.version), Ok) else StatusChip(stringResource(R.string.draft), GoldLight)
+                        if (c.lockedVersion != null) StatusChip(stringResource(R.string.identity_locked_chip), Gold)
+                        c.identitySource?.let { sid -> items.firstOrNull { it.id == sid } }?.let { StatusChip(stringResource(R.string.badge_follows, it.name), Gold) }
+                        if (hasStaleLineage(c, items)) StatusChip(stringResource(R.string.badge_stale), GoldLight)
+                    }
                 }
             }
         }
@@ -243,6 +248,10 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
     }
     val importModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) run { graph.characters.importModel(c.id, uri) } }
     val exportedMsg = stringResource(R.string.package_exported)
+    val modelExportedMsg = stringResource(R.string.model_exported)
+    val exportModel = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("model/gltf-binary")) { uri ->
+        if (uri != null) run { val sha = graph.characters.exportModel(c.id, uri); info = modelExportedMsg.format(sha.take(12)) }
+    }
     val exportPackage = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) run { val m = graph.characters.exportPackage(c.id, uri); info = exportedMsg.format(m.entries.size) }
     }
@@ -305,6 +314,7 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                                     }
                                 }
                                 Text("${ref.width}×${ref.height} · ${stringResource(if (ref.hasAlpha) R.string.transparent_bg else R.string.opaque_bg)}", color = Muted, style = MaterialTheme.typography.bodyMedium)
+                                if (ref.isModelSnapshot) Text(stringResource(R.string.from_3d_snapshot), color = GoldLight, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("from_3d"))
                                 Row {
                                     TextButton({ replaceRef = ref.id; pick.launch(imageOnly) }, enabled = !busy) { Text(stringResource(R.string.replace), color = Gold) }
                                     TextButton({ run { graph.characters.removeReference(c.id, ref.id) } }, enabled = !busy) { Text(stringResource(R.string.delete), color = Danger) }
@@ -345,6 +355,13 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                             Spacer(Modifier.width(Space.s)); Text(stringResource(R.string.remove_enclosed), style = MaterialTheme.typography.bodyMedium)
                         }
                         Text(stringResource(R.string.remove_enclosed_explain), color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (c.references.any { it.isModelSnapshot } && c.references.any { !it.isModelSnapshot }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(recipe.includeModelSnapshots, { recipe = recipe.copy(includeModelSnapshots = it) }, Modifier.testTag("include_snapshots"), colors = SwitchDefaults.colors(checkedThumbColor = OnAccent, checkedTrackColor = Gold))
+                            Spacer(Modifier.width(Space.s)); Text(stringResource(R.string.include_snapshots), style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Text(stringResource(R.string.include_snapshots_explain), color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
                     OutlinedTextField(recipe.note, { recipe = recipe.copy(note = it.take(200)) }, label = { Text(stringResource(R.string.draft_note)) }, modifier = Modifier.fillMaxWidth())
                     GoldButton(stringResource(R.string.generate_draft), Modifier.fillMaxWidth(), enabled = c.references.isNotEmpty() && !busy) { run { graph.characters.generateDraft(c.id, recipe) } }
@@ -424,7 +441,12 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                         if (m.origin == ModelOrigin.IMPORTED) KeyValue(stringResource(R.string.animations), m.info.animations.toString())
                         m.report?.let { r -> Text(stringResource(R.string.triangles_n, r.triangles), color = Muted, style = MaterialTheme.typography.bodyMedium) }
                         IdentityLinkText(m.identity, items)
+                        if (m.origin == ModelOrigin.GENERATED) Text(stringResource(R.string.proxy_label), color = GoldLight, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("proxy_label"))
+                        var analysis by remember(m.file) { mutableStateOf<ModelAnalysis?>(null) }
+                        LaunchedEffect(m.file) { analysis = runCatching { graph.characters.analyzeModel(graph.characters.file(c, m.file)) }.getOrNull() }
+                        analysis?.let { ModelReportCard(it) }
                         GoldButton(stringResource(R.string.open_3d_viewer), Modifier.fillMaxWidth().testTag("open_3d_viewer")) { open3d(c.id, null) }
+                        QuietButton(stringResource(R.string.export_glb), Modifier.fillMaxWidth().testTag("export_glb"), enabled = !busy) { exportModel.launch(m.sourceName.substringBeforeLast('.').ifBlank { c.name } + "." + m.file.substringAfterLast('.', "glb")) }
                         TextButton({ run { graph.characters.removeModel(c.id) } }, enabled = !busy) { Text(stringResource(R.string.remove_model), color = Danger) }
                     }
                 }
@@ -449,6 +471,7 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                                     }
                                 }
                                 Text("${inp.width}×${inp.height} · ${inp.sourceName}", color = Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                inp.warnings.forEach { w -> Text("⚠ " + stringResource(cutoutWarningRes(w)), color = GoldLight, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("input_warning")) }
                             }
                             IconButton({ run { graph.characters.removeModelInput(c.id, inp.id) } }, enabled = !busy) { Icon(Icons.Filled.Delete, stringResource(R.string.delete), tint = Danger) }
                         }
@@ -486,6 +509,7 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                 SectionCard(stringResource(R.string.model_import_title)) {
                     Text(stringResource(R.string.model_import_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
                     QuietButton(stringResource(if (c.model != null) R.string.replace_model else R.string.import_3d_model), Modifier.fillMaxWidth(), enabled = !busy) { importModel.launch(MODEL_MIME_TYPES) }
+                    BlenderGuide()
                 }
             }
             // The identity card appears only when there is something to show or do; on 3D characters it follows the 3D work.
@@ -505,9 +529,18 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
         }
     }
     confirmApprove?.let { d ->
-        val explain = c.lockedVersion?.let { stringResource(R.string.approve_explain_locked, it) } ?: stringResource(R.string.approve_explain)
-        ConfirmDialog(stringResource(R.string.approve_q), explain, stringResource(R.string.approve), destructive = false, onDismiss = { confirmApprove = null }) {
-            confirmApprove = null; run { graph.characters.approve(c.id, d.id); info = approvedMsg }
+        // With a locked identity (own or followed), approval goes through the identity review.
+        var review by remember(d.id) { mutableStateOf<DraftReviewData?>(null) }
+        var loaded by remember(d.id) { mutableStateOf(false) }
+        LaunchedEffect(d.id) { review = runCatching { graph.characters.reviewData(c.id, d.id) }.getOrNull(); loaded = true }
+        val r = review
+        if (loaded && r != null) IdentityReviewDialog(r, graph.characters.file(c, d.images.first().file), onDismiss = { confirmApprove = null }) { rv ->
+            confirmApprove = null; run { graph.characters.approve(c.id, d.id, rv); info = approvedMsg }
+        } else if (loaded) {
+            val explain = c.lockedVersion?.let { stringResource(R.string.approve_explain_locked, it) } ?: stringResource(R.string.approve_explain)
+            ConfirmDialog(stringResource(R.string.approve_q), explain, stringResource(R.string.approve), destructive = false, onDismiss = { confirmApprove = null }) {
+                confirmApprove = null; run { graph.characters.approve(c.id, d.id); info = approvedMsg }
+            }
         }
     }
     confirmUseOther?.let { v ->

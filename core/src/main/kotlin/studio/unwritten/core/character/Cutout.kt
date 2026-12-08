@@ -54,6 +54,12 @@ data class DraftRecipe(
      * [CURRENT_ENGINE]; records written before engine 2 load as 1.
      */
     val engine: Int = 1,
+    /**
+     * Also use snapshots of the 3D model. Off by default when the character has other references: snapshots are
+     * derived from the model, and drafts should come from the original drawings. A character whose only
+     * references are snapshots always uses them.
+     */
+    val includeModelSnapshots: Boolean = false,
 ) {
     companion object { const val CURRENT_ENGINE = 2 }
 }
