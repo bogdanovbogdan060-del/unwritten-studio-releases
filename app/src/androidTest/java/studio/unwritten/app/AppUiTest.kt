@@ -253,6 +253,33 @@ class AppUiTest {
         step("done")
     }
 
+    /** Locking an approved character's identity from Character Studio, then checking its files. */
+    @Test fun identityLockInStudio() = logged("identity") {
+        val ws = workspace("Identity WS ${System.currentTimeMillis() % 100000}")
+        val c = runBlocking {
+            val c = graph.characters.create("UI Identity", CharacterKind.TWO_D, ws.id)
+            val f = File(inst.targetContext.cacheDir, "ui_identity.png")
+            val b = android.graphics.Bitmap.createBitmap(300, 450, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(b).apply { drawColor(android.graphics.Color.WHITE); drawRect(90f, 150f, 210f, 420f, android.graphics.Paint().apply { color = android.graphics.Color.rgb(26, 26, 26) }) }
+            f.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            graph.characters.addReference(c.id, Uri.fromFile(f), studio.unwritten.core.channels.ReferenceView.PRIMARY)
+            val d = graph.characters.generateDraft(c.id, studio.unwritten.core.character.DraftRecipe()).drafts.single()
+            graph.characters.approve(c.id, d.id)
+        }
+        step("lock")
+        nav("Characters")
+        tapC("UI Identity")
+        assertTrue("lock dialog shown", tapUntil("lock_identity") { device.hasObject(exact("Lock")) })
+        tap("Lock")
+        assertTrue("identity locked", waitFor { graph.characters.library.require(c.id).lockedVersion == 1 })
+        reveal(By.res("identity_status"))
+        step("verify")
+        assertTrue("files checked", tapUntil("verify_identity") { device.hasObject(contains("identity files are unchanged")) })
+        assertEquals("the version in use is unchanged", 1, graph.characters.library.require(c.id).activeVersion)
+        device.pressBack()
+        step("done")
+    }
+
     /**
      * Colour check of the real viewer: a flat colour card (known sRGB swatches in a mipmapped PNG) is rendered by
      * Filament and read back through "Use this view". Unlit swatches must come back as authored, and a lit (PBR)

@@ -229,6 +229,9 @@ private val characterErrorRes: Map<String, Int> = mapOf(
     "model_external" to R.string.cerr_model_external, "model_invalid" to R.string.cerr_model_invalid, "model_no_mesh" to R.string.cerr_model_no_mesh,
     "sheet_no_figures" to R.string.cerr_sheet_no_figures, "input_is_model" to R.string.cerr_input_is_model, "no_front_view" to R.string.cerr_no_front_view,
     "view_empty" to R.string.cerr_view_empty, "empty_mesh" to R.string.cerr_empty_mesh, "generated_invalid" to R.string.cerr_generated_invalid,
+    "identity_locked" to R.string.cerr_identity_locked, "identity_not_locked" to R.string.cerr_identity_not_locked,
+    "identity_needs_approved" to R.string.cerr_identity_needs_approved, "identity_damaged" to R.string.cerr_identity_damaged,
+    "identity_invalid" to R.string.cerr_identity_invalid,
 )
 
 /** The text shown for an error, in the interface language where the error has a known code. */

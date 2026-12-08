@@ -19,7 +19,7 @@ LOCALES = ["values", "values-en", "values-es", "values-de"]
 SAME_OK = {"app_name", "engine_system", "engine_system_short", "filter_2d", "filter_3d", "format", "status", "channel_logo", "channel_banner",
            "nav_channels", "logo_and_banner", "open", "no", "style_original", "videos_made", "stage_EXPORT", "stage_THUMBNAIL", "mode",
            "pacing_standard", "step_branding", "ws_branding", "thumb_document", "kind_2d", "kind_3d", "accent_other", "more_app", "detail", "view_detail",
-           "more_studios", "version_n"}  # German uses the same words
+           "more_studios", "version_n", "identity_colour_hex"}  # German uses the same words; hex notation is universal
 # Files allowed to contain Cyrillic literals, with the reason
 CYRILLIC_OK = {"app/src/main/java/studio/unwritten/app/ui/screens/AppSettings.kt": "greeting shown next to the Bulgarian language option",
                "app/src/main/java/studio/unwritten/app/ui/AppLocale.kt": "each language's name is written in that language"}

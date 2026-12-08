@@ -34,7 +34,8 @@ class CharacterRepository(private val context: Context, val library: CharacterLi
     suspend fun generateDraft(id: String, recipe: DraftRecipe) = io { library.generateDraft(id, recipe).also { reloadNow() } }
     suspend fun deleteDraft(id: String, draftId: String) = io { library.deleteDraft(id, draftId).also { reloadNow() } }
     suspend fun approve(id: String, draftId: String) = io { library.approve(id, draftId).also { reloadNow() } }
-    suspend fun restoreVersion(id: String, v: Int) = io { library.restoreVersion(id, v).also { reloadNow() } }
+    /** [confirmed]: the user confirmed using a version other than the locked identity. */
+    suspend fun restoreVersion(id: String, v: Int, confirmed: Boolean = false) = io { library.restoreVersion(id, v, confirmed).also { reloadNow() } }
     suspend fun deleteVersion(id: String, v: Int) = io { library.deleteVersion(id, v).also { reloadNow() } }
     suspend fun importModel(id: String, uri: Uri) = io { open(uri) { i, n -> library.importModel(id, i, n) }.also { reloadNow() } }
     suspend fun removeModel(id: String) = io { library.removeModel(id).also { reloadNow() } }
@@ -46,6 +47,17 @@ class CharacterRepository(private val context: Context, val library: CharacterLi
     suspend fun generateModelDraft(id: String, sideFacesRight: Boolean) = io { library.generateModelDraft(id, sideFacesRight).also { reloadNow() } }
     suspend fun deleteModelDraft(id: String, draftId: String) = io { library.deleteModelDraft(id, draftId).also { reloadNow() } }
     suspend fun useModelDraft(id: String, draftId: String) = io { library.useModelDraft(id, draftId).also { reloadNow() } }
+    // Identity (source of truth): every call here is made from an explicit user action with a confirmation.
+    suspend fun lockIdentity(id: String) = io { library.lockIdentity(id, confirmedByUser = true).also { reloadNow() } }
+    suspend fun setPalette(id: String, palette: List<PaletteColor>) = io { library.setPalette(id, palette).also { reloadNow() } }
+    suspend fun setChecklist(id: String, items: List<String>) = io { library.setChecklist(id, items).also { reloadNow() } }
+    suspend fun addIdentityCloseUp(id: String, uri: Uri, label: String) = io { open(uri) { i, n -> library.addIdentityCloseUp(id, i, n, label) }.also { reloadNow() } }
+    suspend fun changeLockedVersion(id: String, v: Int) = io { library.changeLockedVersion(id, v, confirmedByUser = true).also { reloadNow() } }
+    suspend fun unlockIdentity(id: String) = io { library.unlockIdentity(id, confirmedByUser = true).also { reloadNow() } }
+    suspend fun setIdentitySource(id: String, sourceId: String?) = io { library.setIdentitySource(id, sourceId).also { reloadNow() } }
+    /** Re-reads and hashes every identity file (can take a few seconds for large originals). */
+    suspend fun verifyIdentity(id: String) = io { library.verifyIdentity(id) }
+
     /** Adds a rendered view of the 3D model as a reference image (then usable for drafts and videos). */
     suspend fun addSnapshot(id: String, png: File, view: ReferenceView) = io { png.inputStream().use { library.addReference(id, it, "3d-snapshot.png", view) }.also { reloadNow() } }
 

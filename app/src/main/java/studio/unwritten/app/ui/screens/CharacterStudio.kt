@@ -138,7 +138,7 @@ fun Checker(modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
 }
 
 @Composable
-private fun CharImage(graph: AppGraph, c: LibraryCharacter, rel: String, size: Dp, label: String) {
+internal fun CharImage(graph: AppGraph, c: LibraryCharacter, rel: String, size: Dp, label: String) {
     val bmp = rememberFileBitmap(graph.characters.file(c, rel), 512)
     Checker(Modifier.size(size).clip(RoundedCornerShape(12.dp)).border(1.dp, Outline, RoundedCornerShape(12.dp))) {
         bmp?.let { Image(it.asImageBitmap(), label, Modifier.fillMaxSize().padding(4.dp), contentScale = ContentScale.Fit) }
@@ -182,6 +182,8 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
     var replaceRef by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmApprove by remember { mutableStateOf<CharacterDraft?>(null) }
+    var confirmUseOther by remember { mutableStateOf<Int?>(null) }
+    var confirmMakeLocked by remember { mutableStateOf<Int?>(null) }
     var renaming by remember { mutableStateOf(false) }
     val approvedMsg = stringResource(R.string.character_approved_msg)
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -256,6 +258,8 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                     }
                 }
             }
+
+            IdentitySection(graph, c, items, busy) { b -> run(b) }
 
             // A character made as "3D from images" opens on its 3D workflow; a 2D character on its 2D workflow.
             // (Previously the 3D section always came after the whole 2D workflow, far down a long screen.)
@@ -334,6 +338,7 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                             Column(Modifier.weight(1f)) {
                                 Text(recipeLabel(d.recipe), style = MaterialTheme.typography.titleMedium)
                                 Text(formatDate(d.createdAt) + if (d.recipe.note.isNotBlank()) " · ${d.recipe.note}" else "", color = Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                IdentityLinkText(d.identity, items)
                             }
                         }
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -354,13 +359,19 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                             Column(Modifier.weight(1f)) {
                                 Text(stringResource(R.string.version_n, v.version) + " · " + recipeLabel(v.recipe), style = MaterialTheme.typography.titleMedium)
                                 Text(formatDate(v.approvedAt), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                                IdentityLinkText(v.identity, items)
                             }
-                            if (v.version == c.activeVersion) StatusChip(stringResource(R.string.in_use), Ok)
+                            Column(horizontalAlignment = Alignment.End) {
+                                if (v.version == c.activeVersion) StatusChip(stringResource(R.string.in_use), Ok)
+                                if (v.version == c.lockedVersion) StatusChip(stringResource(R.string.identity_locked_chip), Gold)
+                            }
                         }
-                        if (v.version != c.activeVersion) Row {
-                            TextButton({ run { graph.characters.restoreVersion(c.id, v.version) } }) { Text(stringResource(R.string.use_this_version), color = Gold) }
-                            TextButton({ run { graph.characters.deleteVersion(c.id, v.version) } }) { Text(stringResource(R.string.delete), color = Danger) }
+                        val locked = c.lockedVersion
+                        if (v.version != c.activeVersion) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            TextButton({ if (locked != null && v.version != locked) confirmUseOther = v.version else run { graph.characters.restoreVersion(c.id, v.version) } }, enabled = !busy) { Text(stringResource(R.string.use_this_version), color = Gold) }
+                            if (v.version != locked) TextButton({ run { graph.characters.deleteVersion(c.id, v.version) } }, enabled = !busy) { Text(stringResource(R.string.delete), color = Danger) }
                         }
+                        if (locked != null && v.version != locked) TextButton({ confirmMakeLocked = v.version }, enabled = !busy) { Text(stringResource(R.string.identity_make_locked), color = Muted) }
                     }
                     Text(stringResource(R.string.versions_explain), color = Muted, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -376,6 +387,7 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                         KeyValue(stringResource(R.string.rigged), stringResource(if (m.info.hasSkin) R.string.yes else R.string.no))
                         if (m.origin == ModelOrigin.IMPORTED) KeyValue(stringResource(R.string.animations), m.info.animations.toString())
                         m.report?.let { r -> Text(stringResource(R.string.triangles_n, r.triangles), color = Muted, style = MaterialTheme.typography.bodyMedium) }
+                        IdentityLinkText(m.identity, items)
                         GoldButton(stringResource(R.string.open_3d_viewer), Modifier.fillMaxWidth().testTag("open_3d_viewer")) { open3d(c.id, null) }
                         TextButton({ run { graph.characters.removeModel(c.id) } }, enabled = !busy) { Text(stringResource(R.string.remove_model), color = Danger) }
                     }
@@ -424,6 +436,7 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
                                 Text(formatDate(d.createdAt) + " · " + stringResource(if (d.report.method == "silhouette_hull") R.string.method_silhouette_hull else R.string.method_front_inflation), style = MaterialTheme.typography.bodyMedium)
                                 Text(stringResource(R.string.triangles_n, d.report.triangles) + " · %.1f MB".format(d.bytes / 1_048_576.0), color = Muted, style = MaterialTheme.typography.bodyMedium)
                                 d.report.warnings.forEach { w -> warningRes(w)?.let { Text("• " + stringResource(it), color = GoldLight, style = MaterialTheme.typography.bodyMedium) } }
+                                IdentityLinkText(d.identity, items)
                                 Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                                     GoldButton(stringResource(R.string.preview_3d), Modifier.testTag("preview_model_draft"), enabled = !busy) { open3d(c.id, d.id) }
                                     TextButton({ confirmUseDraft = d }, enabled = !busy) { Text(stringResource(R.string.use_this_model), color = Gold) }
@@ -441,7 +454,8 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
             }
             if (c.kind == CharacterKind.THREE_D) { threeDSections(); twoDSections() } else { twoDSections(); threeDSections() }
 
-            OutlinedButton({ confirmDelete = true }, Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)) { Text(stringResource(R.string.delete_character)) }
+            val deleteLockedMsg = stringResource(R.string.identity_delete_locked)
+            OutlinedButton({ if (c.lockedVersion != null) error = deleteLockedMsg else confirmDelete = true }, Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)) { Text(stringResource(R.string.delete_character)) }
             Text(stringResource(R.string.character_privacy), color = Muted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(Space.xl))
         }
@@ -453,14 +467,24 @@ fun CharacterStudioScreen(graph: AppGraph, id: String, back: () -> Unit, open3d:
         }
     }
     confirmApprove?.let { d ->
-        ConfirmDialog(stringResource(R.string.approve_q), stringResource(R.string.approve_explain), stringResource(R.string.approve), destructive = false, onDismiss = { confirmApprove = null }) {
+        val explain = c.lockedVersion?.let { stringResource(R.string.approve_explain_locked, it) } ?: stringResource(R.string.approve_explain)
+        ConfirmDialog(stringResource(R.string.approve_q), explain, stringResource(R.string.approve), destructive = false, onDismiss = { confirmApprove = null }) {
             confirmApprove = null; run { graph.characters.approve(c.id, d.id); info = approvedMsg }
         }
+    }
+    confirmUseOther?.let { v ->
+        ConfirmDialog(stringResource(R.string.identity_use_other_q), stringResource(R.string.identity_use_other_explain, v, c.lockedVersion ?: 0), stringResource(R.string.use_this_version), destructive = false,
+            onDismiss = { confirmUseOther = null }) { confirmUseOther = null; run { graph.characters.restoreVersion(c.id, v, confirmed = true) } }
+    }
+    confirmMakeLocked?.let { v ->
+        ConfirmDialog(stringResource(R.string.identity_change_q), stringResource(R.string.identity_change_explain, v), stringResource(R.string.identity_make_locked),
+            onDismiss = { confirmMakeLocked = null }) { confirmMakeLocked = null; run { graph.characters.changeLockedVersion(c.id, v) } }
     }
     if (confirmDelete) ConfirmDialog(stringResource(R.string.delete_character_q, c.name), stringResource(R.string.delete_character_explain, assigned.size), stringResource(R.string.delete),
         onDismiss = { confirmDelete = false }) {
         confirmDelete = false
-        run { assigned.forEach { ch -> graph.channels.assignCharacter(ch.id, null) }; graph.characters.delete(c.id); back() }
+        // Deleted first: if that is refused (e.g. a locked identity), the channels keep their character.
+        run { graph.characters.delete(c.id); assigned.forEach { ch -> graph.channels.assignCharacter(ch.id, null) }; back() }
     }
     if (renaming) NameDialog(stringResource(R.string.rename), stringResource(R.string.character_name), c.name, onDismiss = { renaming = false }) { n -> renaming = false; run { graph.characters.rename(c.id, n) } }
 

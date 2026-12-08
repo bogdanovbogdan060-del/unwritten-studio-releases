@@ -19,11 +19,11 @@ data class CharacterImage(val view: ReferenceView, val file: String, val width: 
 
 /** A candidate prepared from the references with one recipe. Drafts are never used in videos until approved. */
 @Serializable
-data class CharacterDraft(val id: String, val createdAt: Long, val recipe: DraftRecipe, val images: List<CharacterImage>)
+data class CharacterDraft(val id: String, val createdAt: Long, val recipe: DraftRecipe, val images: List<CharacterImage>, val identity: IdentityLink? = null)
 
 /** An approved, frozen version. Its files are copies, so later drafts or reference changes never alter it. */
 @Serializable
-data class CharacterVersion(val version: Int, val draftId: String, val approvedAt: Long, val recipe: DraftRecipe, val images: List<CharacterImage>)
+data class CharacterVersion(val version: Int, val draftId: String, val approvedAt: Long, val recipe: DraftRecipe, val images: List<CharacterImage>, val identity: IdentityLink? = null)
 
 @Serializable
 enum class ModelOrigin { IMPORTED, GENERATED }
@@ -34,6 +34,8 @@ data class CharacterModel(
     val file: String, val sourceName: String, val sha256: String, val bytes: Long, val info: ModelInfo, val importedAt: Long,
     val origin: ModelOrigin = ModelOrigin.IMPORTED,
     val report: ReconstructionReport? = null,
+    /** The identity this model was made from or checked against (lineage). */
+    val identity: IdentityLink? = null,
 )
 
 /** One picture used for 3D reconstruction (paths relative to the character directory). */
@@ -46,7 +48,7 @@ data class ModelInput(
 
 /** A generated 3D model awaiting review. Never used until the user approves it. */
 @Serializable
-data class ModelDraft(val id: String, val createdAt: Long, val file: String, val bytes: Long, val info: ModelInfo, val report: ReconstructionReport, val sideFacesRight: Boolean, val inputIds: List<String>)
+data class ModelDraft(val id: String, val createdAt: Long, val file: String, val bytes: Long, val info: ModelInfo, val report: ReconstructionReport, val sideFacesRight: Boolean, val inputIds: List<String>, val identity: IdentityLink? = null)
 
 @Serializable
 data class LibraryCharacter(
@@ -70,8 +72,18 @@ data class LibraryCharacter(
     val ownerChannelId: String? = null,
     /** Set when created from a channel's pre-library character, so migration never runs twice. */
     val migratedFromChannel: String? = null,
+    /**
+     * This character's own locked identity (source of truth), with its full revision history. Changed only by the
+     * identity functions of [CharacterLibrary]; the copy in character.json is restored from the write-once
+     * revision files when they differ.
+     */
+    val identity: CharacterIdentity? = null,
+    /** Another character whose locked identity this one follows (e.g. a 3D character made from THE UNWRITTEN 2D). */
+    val identitySource: String? = null,
 ) {
     val approved: CharacterVersion? get() = versions.firstOrNull { it.version == activeVersion }
+    /** The approved version locked as the source of truth, while the identity is locked. */
+    val lockedVersion: Int? get() = identity?.takeIf { it.locked }?.current?.approvedVersion
     val isImported get() = model != null
 }
 
@@ -88,6 +100,7 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
 
     companion object {
         private val ID = Regex("^chr_[a-z0-9]{12}$")
+        private val REV_FILE = Regex("^rev_\\d{4,}\\.json$")
         const val MAX_IMAGE_BYTES = 40L * 1024 * 1024
         const val WORKING_MAX = 1600
         private val rnd = SecureRandom()
@@ -109,6 +122,7 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
 
     fun get(id: String): LibraryCharacter? = File(dir(id), "character.json").takeIf { it.exists() }
         ?.let { StudioJson.decodeFromString(LibraryCharacter.serializer(), it.readText()) }
+        ?.let { c -> readRevisions(id).takeIf { it.isNotEmpty() }?.let { revs -> c.copy(identity = CharacterIdentity(revs)) } ?: c }
 
     fun require(id: String) = get(id) ?: throw CharacterException("Character not found", "not_found")
 
@@ -121,7 +135,13 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
         return u
     }
 
-    private fun update(id: String, f: (LibraryCharacter) -> LibraryCharacter) = save(f(require(id)).copy(id = id))
+    /** Every ordinary change goes through here; it can never alter the identity (see [appendRevision]). */
+    private fun update(id: String, f: (LibraryCharacter) -> LibraryCharacter): LibraryCharacter {
+        val old = require(id)
+        val new = f(old).copy(id = id)
+        if (new.identity != old.identity) throw CharacterException("The locked identity can only be changed by an explicit identity action", "identity_locked")
+        return save(new)
+    }
 
     fun create(name: String, kind: CharacterKind, now: Long = System.currentTimeMillis(), migratedFrom: String? = null, ownerChannelId: String? = null): LibraryCharacter {
         val clean = name.trim().ifBlank { throw CharacterException("Character name is required", "name_required") }
@@ -156,6 +176,7 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
     /** Deletes the character and only its own files. Projects keep their own copies of the images they used. */
     fun delete(id: String, confirmedByUser: Boolean) {
         if (!confirmedByUser) throw CharacterException("Deleting a character requires confirmation")
+        if (get(id)?.lockedVersion != null) throw CharacterException("This character's identity is locked. Unlock it before deleting the character.", "identity_locked")
         dir(id).deleteRecursively()
     }
 
@@ -222,7 +243,7 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
             pixels.writePng(p, f)
             CharacterImage(ref.view, "drafts/$draftId/${f.name}", p.width, p.height, p.argb.any { (it ushr 24) < 250 }, sha256Hex(f.readBytes()))
         }
-        return update(id) { it.copy(drafts = it.drafts + CharacterDraft(draftId, System.currentTimeMillis(), recipe, out)) }
+        return update(id) { it.copy(drafts = it.drafts + CharacterDraft(draftId, System.currentTimeMillis(), recipe, out, identityLinkFor(it))) }
     }
 
     fun deleteDraft(id: String, draftId: String): LibraryCharacter {
@@ -230,7 +251,10 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
         return update(id) { c -> c.copy(drafts = c.drafts.filter { it.id != draftId }) }
     }
 
-    /** Approves one draft as a new version and makes it the active one. Earlier versions stay recoverable. */
+    /**
+     * Approves one draft as a new version. It becomes the active one, except while the identity is locked: then
+     * the locked version stays in use and switching is a separate, explicit [restoreVersion]. Earlier versions stay.
+     */
     fun approve(id: String, draftId: String): LibraryCharacter {
         val c = require(id)
         val d = c.drafts.firstOrNull { it.id == draftId } ?: throw CharacterException("Draft not found")
@@ -241,13 +265,19 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
             File(dir(id), img.file).copyTo(dst, overwrite = true)
             img.copy(file = "versions/v$v/${dst.name}")
         }
-        return update(id) { it.copy(versions = it.versions + CharacterVersion(v, draftId, System.currentTimeMillis(), d.recipe, imgs), activeVersion = v) }
+        return update(id) { it.copy(versions = it.versions + CharacterVersion(v, draftId, System.currentTimeMillis(), d.recipe, imgs, d.identity ?: identityLinkFor(it)),
+            activeVersion = if (it.lockedVersion != null) it.activeVersion else v) }
     }
 
-    /** Makes an earlier approved version the active one again. */
-    fun restoreVersion(id: String, version: Int): LibraryCharacter {
+    /**
+     * Makes an approved version the active one (used in new videos). While the identity is locked, using a version
+     * other than the locked one needs [confirmedByUser]; the locked identity itself does not change.
+     */
+    fun restoreVersion(id: String, version: Int, confirmedByUser: Boolean = false): LibraryCharacter {
         val c = require(id)
         if (c.versions.none { it.version == version }) throw CharacterException("Version not found")
+        if (c.lockedVersion != null && version != c.lockedVersion && !confirmedByUser)
+            throw CharacterException("Using a version other than the locked identity needs confirmation", "identity_locked")
         return update(id) { it.copy(activeVersion = version) }
     }
 
@@ -255,6 +285,7 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
     fun deleteVersion(id: String, version: Int): LibraryCharacter {
         val c = require(id)
         if (c.activeVersion == version) throw CharacterException("The version in use cannot be deleted; make another version active first", "version_in_use")
+        if (c.lockedVersion == version) throw CharacterException("The locked identity version cannot be deleted", "identity_locked")
         File(dir(id), "versions/v$version").deleteRecursively()
         return update(id) { it.copy(versions = it.versions.filter { v -> v.version != version }) }
     }
@@ -272,7 +303,7 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
         val final = File(dir(id), "model"); final.deleteRecursively()
         if (!staging.renameTo(final)) { staging.copyRecursively(final, overwrite = true); staging.deleteRecursively() }
         val stored = File(final, f.name)
-        return update(id) { it.copy(kind = CharacterKind.THREE_D, model = CharacterModel("model/${stored.name}", sourceName.take(120), sha256Hex(stored.readBytes()), stored.length(), info, System.currentTimeMillis())) }
+        return update(id) { it.copy(kind = CharacterKind.THREE_D, model = CharacterModel("model/${stored.name}", sourceName.take(120), sha256Hex(stored.readBytes()), stored.length(), info, System.currentTimeMillis(), identity = identityLinkFor(it))) }
     }
 
     // ------------------------------------------------------------------ 3D from reference images
@@ -365,7 +396,7 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
         val ddir = File(dir(id), "model_drafts/$draftId").apply { mkdirs() }
         val f = File(ddir, "model.glb"); f.writeBytes(result.glb)
         val info = try { ModelFiles.inspect(f, f.name) } catch (e: ModelException) { ddir.deleteRecursively(); throw CharacterException("The generated model failed validation: ${e.message}", "generated_invalid") }
-        val draft = ModelDraft(draftId, System.currentTimeMillis(), "model_drafts/$draftId/model.glb", f.length(), info, result.report, sideFacesRight, byView.values.map { it.id })
+        val draft = ModelDraft(draftId, System.currentTimeMillis(), "model_drafts/$draftId/model.glb", f.length(), info, result.report, sideFacesRight, byView.values.map { it.id }, identityLinkFor(c))
         return update(id) { it.copy(modelDrafts = it.modelDrafts + draft) }
     }
 
@@ -384,12 +415,179 @@ class CharacterLibrary(val root: File, private val images: ImageProcessor, priva
         val final = File(dir(id), "model"); final.deleteRecursively()
         if (!staging.renameTo(final)) { staging.copyRecursively(final, overwrite = true); staging.deleteRecursively() }
         val stored = File(final, "model.glb")
-        return update(id) { it.copy(kind = CharacterKind.THREE_D, model = CharacterModel("model/model.glb", "3D from reference images", sha256Hex(stored.readBytes()), stored.length(), d.info, System.currentTimeMillis(), ModelOrigin.GENERATED, d.report)) }
+        return update(id) { it.copy(kind = CharacterKind.THREE_D, model = CharacterModel("model/model.glb", "3D from reference images", sha256Hex(stored.readBytes()), stored.length(), d.info, System.currentTimeMillis(), ModelOrigin.GENERATED, d.report, d.identity)) }
     }
 
     fun removeModel(id: String): LibraryCharacter {
         File(dir(id), "model").deleteRecursively()
         return update(id) { it.copy(model = null) }
+    }
+
+    // ------------------------------------------------------------------ identity (source of truth)
+
+    private fun revFile(id: String, n: Int) = File(dir(id), "identity/rev_%04d.json".format(n))
+
+    /** Revisions from the write-once files, in order. A damaged file is skipped here and reported by [verifyIdentity]. */
+    private fun readRevisions(id: String): List<IdentityRevision> =
+        File(dir(id), "identity").listFiles { f -> REV_FILE.matches(f.name) }.orEmpty()
+            .mapNotNull { f -> runCatching { StudioJson.decodeFromString(IdentityRevision.serializer(), f.readText()) }.getOrNull() }
+            .sortedBy { it.revision }
+
+    /**
+     * The identity that new drafts, versions and models of [c] are made from: its own locked identity, or the
+     * locked identity of the character it follows ([LibraryCharacter.identitySource]). Null when there is none.
+     */
+    fun identityLinkFor(c: LibraryCharacter): IdentityLink? {
+        val owner = if (c.lockedVersion != null) c
+            else c.identitySource?.let { src -> runCatching { get(src) }.getOrNull() }?.takeIf { it.lockedVersion != null } ?: return null
+        val rev = owner.identity!!.current
+        val f = revFile(owner.id, rev.revision)
+        return IdentityLink(owner.id, rev.revision, rev.approvedVersion, if (f.exists()) sha256File(f) else "")
+    }
+
+    /** Copies [src] into the write-once identity store (named by its SHA-256). An existing file is never replaced. */
+    private fun storeIdentityFile(id: String, src: File, role: IdentityFileRole, label: String, sourceName: String, expectedSha: String? = null): IdentityFile {
+        val sha = sha256File(src)
+        if (expectedSha != null && expectedSha != sha) throw CharacterException("${src.name} changed after it was approved", "identity_damaged")
+        val rel = "identity/files/$sha.${ext(src.name, "bin")}"
+        val dst = File(dir(id), rel)
+        if (dst.exists()) {
+            if (sha256File(dst) != sha) throw CharacterException("A stored identity file is damaged", "identity_damaged")
+        } else {
+            dst.parentFile.mkdirs()
+            val tmp = File(dst.parentFile, "$sha.part")
+            src.copyTo(tmp, overwrite = true)
+            if (sha256File(tmp) != sha || !tmp.renameTo(dst)) { tmp.delete(); throw CharacterException("Could not store an identity file", "identity_damaged") }
+            dst.setReadOnly()
+        }
+        return IdentityFile(role, label.take(60), rel, sha, dst.length(), sourceName.take(120))
+    }
+
+    /** The only way the identity changes: a new revision file is written once, then the character is saved. */
+    private fun appendRevision(id: String, also: (LibraryCharacter) -> LibraryCharacter = { it }, build: (LibraryCharacter, Int) -> IdentityRevision): LibraryCharacter {
+        val c = require(id)
+        val n = (c.identity?.revisions?.maxOfOrNull { it.revision } ?: 0) + 1
+        val rev = build(c, n).copy(revision = n)
+        val f = revFile(id, n)
+        if (f.exists()) throw CharacterException("Identity revision $n already exists", "identity_damaged")
+        f.parentFile.mkdirs()
+        val tmp = File(f.parentFile, f.name + ".part")
+        tmp.writeText(StudioJson.encodeToString(IdentityRevision.serializer(), rev))
+        if (!tmp.renameTo(f)) { tmp.delete(); throw CharacterException("Could not store the identity revision", "identity_damaged") }
+        f.setReadOnly()
+        return save(also(c).copy(identity = CharacterIdentity(c.identity?.revisions.orEmpty() + rev)))
+    }
+
+    private fun approvedFiles(c: LibraryCharacter, v: CharacterVersion) = v.images.map { img ->
+        storeIdentityFile(c.id, File(dir(c.id), img.file), IdentityFileRole.APPROVED_IMAGE, img.view.name, "version ${v.version}", expectedSha = img.sha256)
+    }
+
+    private fun referenceFiles(c: LibraryCharacter) = c.references.mapNotNull { r ->
+        File(dir(c.id), r.originalFile).takeIf { it.exists() }?.let { storeIdentityFile(c.id, it, IdentityFileRole.ORIGINAL_REFERENCE, r.view.name, r.sourceName) }
+    }
+
+    private fun requireLocked(c: LibraryCharacter): IdentityRevision {
+        if (c.lockedVersion == null) throw CharacterException("Lock the identity first", "identity_not_locked")
+        return c.identity!!.current
+    }
+
+    /**
+     * Locks the active approved version as the character's permanent identity: its images and the original
+     * reference files are copied byte for byte into the identity store. Only on the user's explicit request.
+     */
+    fun lockIdentity(id: String, confirmedByUser: Boolean, now: Long = System.currentTimeMillis()): LibraryCharacter {
+        if (!confirmedByUser) throw CharacterException("Locking the identity requires confirmation")
+        val c = require(id)
+        if (c.lockedVersion != null) throw CharacterException("The identity is already locked", "identity_locked")
+        val v = c.approved ?: throw CharacterException("Approve a version before locking the identity", "identity_needs_approved")
+        val prev = c.identity?.current
+        val files = approvedFiles(c, v) + referenceFiles(c) + prev?.files.orEmpty().filter { it.role == IdentityFileRole.CLOSE_UP }
+        return appendRevision(id) { _, n -> IdentityRevision(n, now, IdentityChange.LOCKED, v.version, files, prev?.palette.orEmpty(), prev?.checklist.orEmpty()) }
+    }
+
+    /** Replaces the identity's exact palette (a new revision). */
+    fun setPalette(id: String, palette: List<PaletteColor>, now: Long = System.currentTimeMillis()): LibraryCharacter {
+        val cur = requireLocked(require(id))
+        if (palette.size > 48) throw CharacterException("A palette holds at most 48 colours", "identity_invalid")
+        val clean = palette.map { p -> PaletteColor(p.name.trim().take(40).ifBlank { throw CharacterException("Every colour needs a name", "identity_invalid") }, p.argb or (0xFF shl 24)) }
+        if (clean == cur.palette) return require(id)
+        return appendRevision(id) { _, n -> cur.copy(revision = n, createdAt = now, change = IdentityChange.PALETTE, palette = clean, note = "") }
+    }
+
+    /** Replaces the visual identity checklist (a new revision). */
+    fun setChecklist(id: String, items: List<String>, now: Long = System.currentTimeMillis()): LibraryCharacter {
+        val cur = requireLocked(require(id))
+        val clean = items.map { it.trim().take(200) }.filter { it.isNotEmpty() }
+        if (clean.size > 60) throw CharacterException("A checklist holds at most 60 items", "identity_invalid")
+        if (clean == cur.checklist) return require(id)
+        return appendRevision(id) { _, n -> cur.copy(revision = n, createdAt = now, change = IdentityChange.CHECKLIST, checklist = clean, note = "") }
+    }
+
+    /** Adds a close-up reference (mask, ornament, palette card…), stored byte for byte (a new revision). */
+    fun addIdentityCloseUp(id: String, input: InputStream, sourceName: String, label: String, now: Long = System.currentTimeMillis()): LibraryCharacter {
+        val cur = requireLocked(require(id))
+        val name = label.trim().ifBlank { throw CharacterException("Name the close-up", "identity_invalid") }
+        val tmp = File(dir(id), "identity/incoming.${ext(sourceName, "img")}")
+        try {
+            copyChecked(input, tmp, MAX_IMAGE_BYTES)
+            if (images.inspect(tmp) == null) throw CharacterException("The selected file is not a supported image", "not_image")
+            val f = storeIdentityFile(id, tmp, IdentityFileRole.CLOSE_UP, name, sourceName)
+            if (cur.files.any { it.sha256 == f.sha256 && it.role == IdentityFileRole.CLOSE_UP }) return require(id)
+            return appendRevision(id) { _, n -> cur.copy(revision = n, createdAt = now, change = IdentityChange.CLOSE_UP, files = cur.files + f, note = name) }
+        } finally { tmp.delete() }
+    }
+
+    /**
+     * Makes another approved version the locked identity and the version in use. Explicit, confirmed action only;
+     * earlier revisions and their files stay.
+     */
+    fun changeLockedVersion(id: String, version: Int, confirmedByUser: Boolean, now: Long = System.currentTimeMillis()): LibraryCharacter {
+        if (!confirmedByUser) throw CharacterException("Changing the locked identity requires confirmation", "identity_locked")
+        val c = require(id)
+        val cur = requireLocked(c)
+        if (version == cur.approvedVersion) return c
+        val v = c.versions.firstOrNull { it.version == version } ?: throw CharacterException("Version not found")
+        val files = approvedFiles(c, v) + cur.files.filter { it.role != IdentityFileRole.APPROVED_IMAGE }
+        return appendRevision(id, also = { it.copy(activeVersion = version) }) { _, n -> cur.copy(revision = n, createdAt = now, change = IdentityChange.CANONICAL_VERSION, approvedVersion = version, files = files, note = "") }
+    }
+
+    /** Ends the lock (a new revision; the history and all stored files remain). Explicit, confirmed action only. */
+    fun unlockIdentity(id: String, confirmedByUser: Boolean, now: Long = System.currentTimeMillis()): LibraryCharacter {
+        if (!confirmedByUser) throw CharacterException("Unlocking the identity requires confirmation", "identity_locked")
+        val cur = requireLocked(require(id))
+        return appendRevision(id) { _, n -> cur.copy(revision = n, createdAt = now, change = IdentityChange.UNLOCKED, note = "") }
+    }
+
+    /** Lets this character (e.g. a 3D character) follow another character's locked identity, or stop following ([sourceId] null). */
+    fun setIdentitySource(id: String, sourceId: String?): LibraryCharacter {
+        if (sourceId != null) {
+            if (sourceId == id) throw CharacterException("A character cannot follow itself", "identity_invalid")
+            if (get(sourceId)?.lockedVersion == null) throw CharacterException("That character has no locked identity", "identity_not_locked")
+        }
+        return update(id) { it.copy(identitySource = sourceId) }
+    }
+
+    /** Re-reads every identity file, every revision file and the locked version's images, comparing SHA-256. */
+    fun verifyIdentity(id: String): IdentityCheck {
+        val c = require(id)
+        val idn = c.identity ?: return IdentityCheck(0, emptyList())
+        val problems = ArrayList<String>(); var checked = 0
+        val revFiles = File(dir(id), "identity").listFiles { f -> REV_FILE.matches(f.name) }.orEmpty()
+        if (revFiles.size != idn.revisions.size) problems += "identity revision files: ${revFiles.size} found, ${idn.revisions.size} readable"
+        for (f in idn.revisions.flatMap { it.files }.distinctBy { it.file }) {
+            checked++
+            val file = File(dir(id), f.file)
+            when {
+                !file.exists() -> problems += "missing: ${f.file}"
+                sha256File(file) != f.sha256 -> problems += "changed: ${f.file}"
+            }
+        }
+        c.versions.firstOrNull { it.version == c.lockedVersion }?.images?.forEach { img ->
+            checked++
+            val file = File(dir(id), img.file)
+            if (!file.exists()) problems += "missing: ${img.file}" else if (sha256File(file) != img.sha256) problems += "changed: ${img.file}"
+        }
+        return IdentityCheck(checked, problems)
     }
 
     /**

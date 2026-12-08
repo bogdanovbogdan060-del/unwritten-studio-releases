@@ -33,7 +33,7 @@ adb shell am instrument -w -r -e requireKokoro true -e class studio.unwritten.ap
 # Gmail on the emulator image crashes without Play accounts and its dialog covers the screen: turn it off.
 adb shell pm disable-user --user 0 com.google.android.gm >/dev/null 2>&1 || true
 adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
-for t in wizardDuplicateAndVoiceList appLanguageAndThemeAreIndependentOfChannels characterStudioAnd3dViewer viewerShowsTrueColours characterThreeDWorkflows channelWorkspacesAreSeparate; do
+for t in wizardDuplicateAndVoiceList appLanguageAndThemeAreIndependentOfChannels characterStudioAnd3dViewer identityLockInStudio viewerShowsTrueColours characterThreeDWorkflows channelWorkspacesAreSeparate; do
   adb shell am instrument -w -r -e class "studio.unwritten.app.AppUiTest#$t" $RUNNER | tee "$REPORT/ui_$t.txt"
   echo "UI-RESULT $t: $(grep -E '^OK \(|^FAILURES|shortMsg' "$REPORT/ui_$t.txt" | head -1)"
   cat "$REPORT/ui_$t.txt" >> "$REPORT/instrument_ui.txt"
@@ -57,7 +57,7 @@ grep -E "ActivityManager: Process studio.unwritten.app.dev .* has died|am_crash|
 echo "== Summary =="
 grep -E "^OK \(|^Tests run|^FAILURES|shortMsg" "$REPORT/instrument_device.txt" "$REPORT/instrument_ui.txt" || true
 grep -B2 -A12 "INSTRUMENTATION_STATUS: stack=" "$REPORT/instrument.txt" | head -120 || true
-for f in instrument_device.txt ui_wizardDuplicateAndVoiceList.txt ui_appLanguageAndThemeAreIndependentOfChannels.txt ui_characterStudioAnd3dViewer.txt ui_viewerShowsTrueColours.txt ui_characterThreeDWorkflows.txt ui_channelWorkspacesAreSeparate.txt; do
+for f in instrument_device.txt ui_wizardDuplicateAndVoiceList.txt ui_appLanguageAndThemeAreIndependentOfChannels.txt ui_characterStudioAnd3dViewer.txt ui_identityLockInStudio.txt ui_viewerShowsTrueColours.txt ui_characterThreeDWorkflows.txt ui_channelWorkspacesAreSeparate.txt; do
   if grep -q "FAILURES!!!\|Process crashed" "$REPORT/$f" || ! grep -q "^OK (" "$REPORT/$f"; then echo "Instrumented tests FAILED ($f)"; FAIL=1; fi
 done
 [ -z "${FAIL:-}" ] || exit 1

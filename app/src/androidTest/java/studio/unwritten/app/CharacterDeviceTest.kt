@@ -70,6 +70,38 @@ class CharacterDeviceTest {
         assertEquals(listOf(1), chars.library.require(c.id).versions.map { it.version })
     }
 
+    /** Phase A on Android: locking keeps every existing file, copies the identity byte for byte and protects it. */
+    @Test fun identityLockKeepsTheApprovedCharacterUnchanged() = runBlocking {
+        val c = chars.create("Identity", CharacterKind.TWO_D, null)
+        chars.addReference(c.id, reference(), ReferenceView.PRIMARY)
+        var lc = chars.generateDraft(c.id, DraftRecipe(DraftStyle.CUTOUT))
+        lc = chars.approve(c.id, lc.drafts.single().id)
+        val dir = chars.library.dir(c.id)
+        fun hashes() = dir.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dir).path to studio.unwritten.core.util.sha256Hex(it.readBytes()) }
+        val before = hashes()
+        lc = chars.lockIdentity(c.id)
+        val after = hashes()
+        for ((path, sha) in before) if (path != "character.json") assertEquals("unchanged: $path", sha, after[path])
+        assertTrue((after.keys - before.keys).all { it.startsWith("identity/") })
+        assertEquals(1, lc.lockedVersion); assertEquals(1, lc.activeVersion)
+        val files = lc.identity!!.current.files
+        assertEquals(lc.approved!!.images.map { it.sha256 }, files.filter { it.role == IdentityFileRole.APPROVED_IMAGE }.map { it.sha256 })
+        assertArrayEquals(chars.file(lc, lc.references[0].originalFile).readBytes(), File(dir, files.single { it.role == IdentityFileRole.ORIGINAL_REFERENCE }.file).readBytes())
+        lc = chars.setPalette(c.id, listOf(PaletteColor("Gold", 0xD4AF37)))
+        lc = chars.addIdentityCloseUp(c.id, reference(), "Mask")
+        assertEquals(3, lc.identity!!.current.revision)
+        assertTrue(chars.verifyIdentity(c.id).ok)
+        // a new approval is recorded with its lineage but does not replace the locked version in videos
+        lc = chars.generateDraft(c.id, DraftRecipe(DraftStyle.STICKER))
+        lc = chars.approve(c.id, lc.drafts.last().id)
+        assertEquals(1, lc.activeVersion); assertEquals(3, lc.versions.last().identity!!.revision)
+        val ch = channels.create("Identity channel", ""); channels.assignCharacter(ch.id, c.id)
+        val p = ProjectFactory.create(ProjectStore(File(root, "projects")), channels.store, ch.id, "Topic", "u", Language.EN, ProductionSettings(), library = chars.library)
+        assertEquals("videos use the locked version", 1, p.settings.characterVersion)
+        try { chars.delete(c.id); fail("a locked character must not be deletable") } catch (e: CharacterException) { assertEquals("identity_locked", e.code) }
+        assertNotNull(chars.library.get(c.id))
+    }
+
     @Test fun glbImportIsValidatedAndStored() = runBlocking {
         val c = chars.create("Model", CharacterKind.THREE_D, null)
         val f = File(root, "m.glb").apply { writeBytes(minimalGlb()) }
